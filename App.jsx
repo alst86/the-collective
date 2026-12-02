@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 // FIREBASE SETUP
 // ==========================================
 import { db } from './firebase'; 
-import { ref, onValue, set, onDisconnect, remove } from 'firebase/database';
+import { ref, onValue, set, get, onDisconnect, remove } from 'firebase/database';
 
 const DEFAULT_REDIRECT_URL = 'https://instagram.com/andrewleemagic';
 const DEFAULT_FEEDBACK_URL = 'https://andrewleemagic.com/feedback';
@@ -2658,6 +2658,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
   const hiddenInputRef = useRef(null);
   const deckContainerRef = useRef(null);
 
+  const isCloudHydratedRef = useRef(false);
   const [isRecording, setIsRecording] = useState(false);
   const isRecordingRef = useRef(false);
   const [recConfirmArmed, setRecConfirmArmed] = useState(false);
@@ -2714,15 +2715,96 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     masterPhaseTimeoutsRef.current = [];
   };
 
+  // Hydrate Settings, Recorded Choreography, and Session Log from localStorage + Firebase Cloud Backup (`${roomID}/masterBackup`)
   useEffect(() => {
+    let localSeq = [];
     try {
       const saved = localStorage.getItem(`magicSequence_${roomID}`);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        setRecordedSequence(parsed);
-        recordedSequenceRef.current = parsed;
+        localSeq = JSON.parse(saved);
+        setRecordedSequence(localSeq);
+        recordedSequenceRef.current = localSeq;
       }
     } catch (e) {}
+
+    let cancelled = false;
+    get(ref(db, `${roomID}/masterBackup`))
+      .then((snapshot) => {
+        if (cancelled) return;
+        const backup = snapshot.val();
+        if (backup && typeof backup === 'object') {
+          // Restore settings if localStorage was wiped by iOS 7-day purge
+          if (backup.settings && typeof backup.settings === 'object') {
+            const s = backup.settings;
+            if (!localStorage.getItem('magicRedirectUrl') && typeof s.redirectUrl === 'string' && s.redirectUrl) {
+              setRedirectUrl(s.redirectUrl);
+            }
+            if (!localStorage.getItem('magicFeedbackUrl') && typeof s.feedbackUrl === 'string' && s.feedbackUrl) {
+              setFeedbackUrl(s.feedbackUrl);
+            }
+            if (!localStorage.getItem('magicInjectUrl') && typeof s.injectUrl === 'string' && s.injectUrl) {
+              setInjectUrl(s.injectUrl);
+            }
+            if (!localStorage.getItem('magicInjectKey') && typeof s.injectKey === 'string' && s.injectKey) {
+              setInjectKey(s.injectKey);
+            }
+            if (localStorage.getItem('magicInjectSyncing') === null && typeof s.isInjectSyncing === 'boolean') {
+              setIsInjectSyncing(s.isInjectSyncing);
+            }
+            if (!localStorage.getItem('magicRevealStyle') && typeof s.revealTheme === 'string' && s.revealTheme) {
+              setRevealTheme(s.revealTheme);
+            }
+            if (localStorage.getItem('magicSfxEnabled') === null && typeof s.sfxEnabled === 'boolean') {
+              setSfxEnabled(s.sfxEnabled);
+            }
+            if (localStorage.getItem('magicFlashIntensity') === null && typeof s.flashIntensity === 'number') {
+              setFlashIntensity(Math.max(0, Math.min(100, s.flashIntensity)));
+            }
+          }
+
+          // Restore Recorded Choreography if local is empty
+          if ((!localSeq || localSeq.length === 0) && Array.isArray(backup.recordedSequence) && backup.recordedSequence.length > 0) {
+            setRecordedSequence(backup.recordedSequence);
+            recordedSequenceRef.current = backup.recordedSequence;
+            try {
+              localStorage.setItem(`magicSequence_${roomID}`, JSON.stringify(backup.recordedSequence));
+            } catch (e) {}
+          }
+
+          // Restore or merge Session History Log
+          if (Array.isArray(backup.sessionHistoryLog) && backup.sessionHistoryLog.length > 0) {
+            setSessionHistoryLog((prevLocal) => {
+              if (!prevLocal || prevLocal.length === 0) {
+                try {
+                  localStorage.setItem(`magicSessionLog_${roomID}`, JSON.stringify(backup.sessionHistoryLog));
+                } catch (e) {}
+                return backup.sessionHistoryLog;
+              }
+              const seenIds = new Set(prevLocal.map((item) => item.id).filter(Boolean));
+              const merged = [...prevLocal];
+              backup.sessionHistoryLog.forEach((item) => {
+                if (item && item.id && !seenIds.has(item.id)) {
+                  seenIds.add(item.id);
+                  merged.push(item);
+                }
+              });
+              merged.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
+              try {
+                localStorage.setItem(`magicSessionLog_${roomID}`, JSON.stringify(merged));
+              } catch (e) {}
+              return merged;
+            });
+          }
+        }
+        isCloudHydratedRef.current = true;
+      })
+      .catch(() => {
+        isCloudHydratedRef.current = true;
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [roomID]);
 
   useEffect(() => {
@@ -2825,20 +2907,41 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
 
   useEffect(() => {
     if (!isRecording) {
-      localStorage.setItem(`magicSequence_${roomID}`, JSON.stringify(recordedSequence));
+      try {
+        localStorage.setItem(`magicSequence_${roomID}`, JSON.stringify(recordedSequence));
+      } catch (e) {}
+      if (isCloudHydratedRef.current) {
+        set(ref(db, `${roomID}/masterBackup/recordedSequence`), recordedSequence).catch(() => {});
+      }
     }
   }, [recordedSequence, isRecording, roomID]);
 
   useEffect(() => {
-    localStorage.setItem('magicInjectUrl', injectUrl);
-    localStorage.setItem('magicInjectKey', injectKey);
-    localStorage.setItem('magicInjectSyncing', JSON.stringify(isInjectSyncing));
-    localStorage.setItem('magicRedirectUrl', redirectUrl);
-    localStorage.setItem('magicFeedbackUrl', feedbackUrl);
+    try {
+      localStorage.setItem('magicInjectUrl', injectUrl);
+      localStorage.setItem('magicInjectKey', injectKey);
+      localStorage.setItem('magicInjectSyncing', JSON.stringify(isInjectSyncing));
+      localStorage.setItem('magicRedirectUrl', redirectUrl);
+      localStorage.setItem('magicFeedbackUrl', feedbackUrl);
+    } catch (e) {}
 
     const activeFeedback = (feedbackUrl && feedbackUrl.trim() !== '') ? feedbackUrl.trim() : DEFAULT_FEEDBACK_URL;
     set(ref(db, `${roomID}/feedbackUrl`), activeFeedback).catch(() => {});
-  }, [injectUrl, injectKey, isInjectSyncing, redirectUrl, feedbackUrl, roomID]);
+
+    if (isCloudHydratedRef.current) {
+      set(ref(db, `${roomID}/masterBackup/settings`), {
+        redirectUrl,
+        feedbackUrl,
+        injectUrl,
+        injectKey,
+        isInjectSyncing,
+        revealTheme,
+        sfxEnabled,
+        flashIntensity,
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
+  }, [injectUrl, injectKey, isInjectSyncing, redirectUrl, feedbackUrl, revealTheme, sfxEnabled, flashIntensity, roomID]);
 
   useEffect(() => {
     let timer;
@@ -3004,6 +3107,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
           localStorage.setItem(`magicSessionLog_${roomID}`, JSON.stringify(updated));
         }
       } catch (e) {}
+      set(ref(db, `${roomID}/masterBackup/sessionHistoryLog`), updated).catch(() => {});
       return updated;
     });
     if (swipedSessionId === targetId) setSwipedSessionId(null);
@@ -3070,6 +3174,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     try {
       localStorage.removeItem(`magicSessionLog_${roomID}`);
     } catch (e) {}
+    set(ref(db, `${roomID}/masterBackup/sessionHistoryLog`), []).catch(() => {});
   };
 
   const handleCueLockButtonTap = () => {
@@ -3254,10 +3359,11 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     };
     try {
       const existingRaw = localStorage.getItem(`magicSessionLog_${roomID}`);
-      const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-      const updatedList = [newEntry, ...existingList];
+      const existingList = existingRaw ? JSON.parse(existingRaw) : sessionHistoryLog;
+      const updatedList = [newEntry, ...(Array.isArray(existingList) ? existingList : [])];
       localStorage.setItem(`magicSessionLog_${roomID}`, JSON.stringify(updatedList));
       setSessionHistoryLog(updatedList);
+      set(ref(db, `${roomID}/masterBackup/sessionHistoryLog`), updatedList).catch(() => {});
     } catch (e) {}
     sessionUniqueIdsRef.current = new Set();
     sessionPeakCountRef.current = 0;
