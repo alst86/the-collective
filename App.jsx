@@ -929,7 +929,8 @@ const NeonScrambleReveal = React.memo(function NeonScrambleReveal({
   isLocked,
   fontSizeVw,
   wordSpaceEm,
-  letterSpacingEm
+  letterSpacingEm,
+  postLockCaption = ''
 }) {
   const glyphPool = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?=#><;_/\\[]';
   const [frameTick, setFrameTick] = useState(0);
@@ -948,6 +949,7 @@ const NeonScrambleReveal = React.memo(function NeonScrambleReveal({
 
   const elapsed = isLocked ? 9999 : Date.now() - startTimeRef.current;
   const totalNonSpace = Math.max(1, chars.filter((c) => c.ch !== ' ').length);
+  const cleanCaption = (postLockCaption || '').trim();
 
   let nonSpaceIndex = -1;
   return (
@@ -962,6 +964,24 @@ const NeonScrambleReveal = React.memo(function NeonScrambleReveal({
       />
 
       <div className="relative z-10 flex items-center justify-center whitespace-nowrap select-none max-w-[94vw]">
+        {/* Optional Post-Lock Caption (Stays hidden during scramble; fades in softly after lock without shifting the word) */}
+        {cleanCaption && (
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 -top-11 sm:-top-14 w-[88vw] text-center pointer-events-none transition-all duration-700 delay-150 ease-out ${
+              isLocked ? 'opacity-80 translate-y-0' : 'opacity-0 -translate-y-2'
+            }`}
+          >
+            <span
+              className="text-[11px] sm:text-xs font-mono font-bold uppercase tracking-[0.38em] text-cyan-200/85"
+              style={{
+                textShadow: '0 0 10px rgba(0,240,255,0.55), 0 0 22px rgba(0,160,255,0.3)'
+              }}
+            >
+              {cleanCaption}
+            </span>
+          </div>
+        )}
+
         {chars.map((item, idx) => {
           const isSpace = item.ch === ' ';
           if (!isSpace) nonSpaceIndex += 1;
@@ -1121,6 +1141,8 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
   const kickerWordRef = useRef('');
   const [revealWord, setRevealWord] = useState('');
   const [revealTheme, setRevealTheme] = useState('RIPPLE_WAVE');
+  const revealThemeRef = useRef('RIPPLE_WAVE');
+  const [postLockCaption, setPostLockCaption] = useState('');
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const sfxEnabledRef = useRef(true);
   const [holdUpPromptActive, setHoldUpPromptActive] = useState(true);
@@ -1182,6 +1204,11 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
         if (item.osc) {
           setTimeout(() => {
             try { item.osc.stop(); } catch (e) {}
+          }, 75);
+        }
+        if (item.src) {
+          setTimeout(() => {
+            try { item.src.stop(); } catch (e) {}
           }, 75);
         }
       } catch (e) {}
@@ -1311,64 +1338,113 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
   };
 
   // =========================================================
-  // TRON: LEGACY × HEARTBEAT PROCEDURAL WEB AUDIO SYNTHESIZER
+  // DUAL THEME-AWARE PROCEDURAL WEB AUDIO SYNTHESIZER
+  // Option 1 (Neural Matrix): Digital Code Reveal SFX
+  // Option 2 (Focus Aperture): Unlocking Pandora's Box SFX
   // =========================================================
 
-  // Helper: Single Cyber-Heartbeat Thump (Bridges Phase 1 pulse into The Grid)
-  const triggerCyberHeartbeat = (ctx, startTime, intensity = 1.0) => {
+  const createNoiseBuffer = (ctx, durationSec = 1.2) => {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  };
+
+  // Helper: Crisp Glassy Digital Telemetry Tick (Option 1)
+  const triggerDigitalTick = (ctx, startTime, freq = 1480, peak = 0.14, dur = 0.032) => {
     try {
-      // Lub (Primary ventricular thud + Tron sub-Tail)
-      const oscLub = ctx.createOscillator();
-      const gainLub = ctx.createGain();
-      const filterLub = ctx.createBiquadFilter();
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
 
-      oscLub.type = 'triangle';
-      oscLub.frequency.setValueAtTime(145, startTime);
-      oscLub.frequency.exponentialRampToValueAtTime(42, startTime + 0.16);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, startTime);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.72, startTime + dur);
 
-      filterLub.type = 'lowpass';
-      filterLub.frequency.setValueAtTime(260, startTime);
-      filterLub.Q.setValueAtTime(3.0, startTime);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(freq * 1.15, startTime);
+      filter.Q.setValueAtTime(3.2, startTime);
 
-      gainLub.gain.setValueAtTime(0.0001, startTime);
-      gainLub.gain.linearRampToValueAtTime(0.95 * intensity, startTime + 0.012);
-      gainLub.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.19);
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(peak, startTime + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
-      oscLub.connect(filterLub);
-      filterLub.connect(gainLub);
-      gainLub.connect(ctx.destination);
-      oscLub.start(startTime);
-      oscLub.stop(startTime + 0.21);
-
-      // Dub (Secondary harmonic cyber-echo 180ms later)
-      const dubTime = startTime + 0.18;
-      const oscDub = ctx.createOscillator();
-      const gainDub = ctx.createGain();
-      const filterDub = ctx.createBiquadFilter();
-
-      oscDub.type = 'sine';
-      oscDub.frequency.setValueAtTime(175, dubTime);
-      oscDub.frequency.exponentialRampToValueAtTime(52, dubTime + 0.14);
-
-      filterDub.type = 'lowpass';
-      filterDub.frequency.setValueAtTime(320, dubTime);
-
-      gainDub.gain.setValueAtTime(0.0001, dubTime);
-      gainDub.gain.linearRampToValueAtTime(0.65 * intensity, dubTime + 0.01);
-      gainDub.gain.exponentialRampToValueAtTime(0.0001, dubTime + 0.16);
-
-      oscDub.connect(filterDub);
-      filterDub.connect(gainDub);
-      gainDub.connect(ctx.destination);
-      oscDub.start(dubTime);
-      oscDub.stop(dubTime + 0.18);
-
-      activeNodesRef.current.push({ osc: oscLub, gain: gainLub }, { osc: oscDub, gain: gainDub });
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(startTime);
+      osc.stop(startTime + dur + 0.01);
+      activeNodesRef.current.push({ osc, gain });
     } catch (e) {}
   };
 
-  // STAGE 1 (0.0s - 4.4s): TRON CS-80 SUB-BASS DRONE + DIGITAL HEARTBEAT + ARPEGGIATED GRID
-  const playRevealSubDrone = () => {
+  // Helper: Metallic Vault Tumbler Click (Option 2 — Pandora's Box)
+  const triggerVaultTumbler = (ctx, startTime, pitch = 1.0, intensity = 1.0) => {
+    try {
+      // Heavy metallic clack body
+      const oscBody = ctx.createOscillator();
+      const gainBody = ctx.createGain();
+      oscBody.type = 'triangle';
+      oscBody.frequency.setValueAtTime(220 * pitch, startTime);
+      oscBody.frequency.exponentialRampToValueAtTime(62 * pitch, startTime + 0.09);
+
+      gainBody.gain.setValueAtTime(0.0001, startTime);
+      gainBody.gain.linearRampToValueAtTime(0.45 * intensity, startTime + 0.004);
+      gainBody.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.1);
+
+      oscBody.connect(gainBody);
+      gainBody.connect(ctx.destination);
+      oscBody.start(startTime);
+      oscBody.stop(startTime + 0.12);
+
+      // High bronze ring transient
+      const oscPing = ctx.createOscillator();
+      const gainPing = ctx.createGain();
+      oscPing.type = 'sine';
+      oscPing.frequency.setValueAtTime(1620 * pitch, startTime);
+      oscPing.frequency.exponentialRampToValueAtTime(1380 * pitch, startTime + 0.14);
+
+      gainPing.gain.setValueAtTime(0.0001, startTime);
+      gainPing.gain.linearRampToValueAtTime(0.16 * intensity, startTime + 0.003);
+      gainPing.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.16);
+
+      oscPing.connect(gainPing);
+      gainPing.connect(ctx.destination);
+      oscPing.start(startTime);
+      oscPing.stop(startTime + 0.18);
+
+      // Short mechanical latch transient noise
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = createNoiseBuffer(ctx, 0.06);
+      const bp = ctx.createBiquadFilter();
+      const gainNoise = ctx.createGain();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2400 * pitch, startTime);
+      bp.Q.setValueAtTime(5.0, startTime);
+
+      gainNoise.gain.setValueAtTime(0.0001, startTime);
+      gainNoise.gain.linearRampToValueAtTime(0.22 * intensity, startTime + 0.003);
+      gainNoise.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.045);
+
+      noiseSrc.connect(bp);
+      bp.connect(gainNoise);
+      gainNoise.connect(ctx.destination);
+      noiseSrc.start(startTime);
+      noiseSrc.stop(startTime + 0.055);
+
+      activeNodesRef.current.push(
+        { osc: oscBody, gain: gainBody },
+        { osc: oscPing, gain: gainPing },
+        { src: noiseSrc, gain: gainNoise }
+      );
+    } catch (e) {}
+  };
+
+  // STAGE 1 (0.0s - 4.4s)
+  const playRevealSubDrone = (themeId = 'RIPPLE_WAVE') => {
     if (!sfxEnabledRef.current || isRedirectingRef.current) return;
     try {
       const ctx = audioCtxRef.current;
@@ -1376,132 +1452,182 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume().catch(() => {});
 
       const now = ctx.currentTime;
+      const isPandora = themeId === 'APERTURE_VORTEX';
 
-      // 1. Detuned Analog CS-80 Style Sub-Bass Pad (A1 = 55Hz, detuned saw + sub triangle)
-      const oscSaw1 = ctx.createOscillator();
-      const oscSaw2 = ctx.createOscillator();
-      const oscSub = ctx.createOscillator();
-      const filterPad = ctx.createBiquadFilter();
-      const gainPad = ctx.createGain();
+      if (isPandora) {
+        // OPTION 2: PANDORA'S BOX — Ancient Resonant Relic Drone + Heavy Interlocking Vault Tumblers
+        const relicFreqs = [65.41, 98.0, 155.56, 211.0]; // C2, G2, Eb3 + bronze overtone
+        const relicFilter = ctx.createBiquadFilter();
+        const relicGain = ctx.createGain();
 
-      oscSaw1.type = 'sawtooth';
-      oscSaw1.frequency.setValueAtTime(55.0, now);
-      oscSaw1.frequency.linearRampToValueAtTime(55.2, now + 4.3);
+        relicFilter.type = 'lowpass';
+        relicFilter.frequency.setValueAtTime(140, now);
+        relicFilter.frequency.linearRampToValueAtTime(340, now + 2.2);
+        relicFilter.frequency.exponentialRampToValueAtTime(920, now + 3.5);
+        relicFilter.Q.setValueAtTime(3.2, now);
 
-      oscSaw2.type = 'sawtooth';
-      oscSaw2.frequency.setValueAtTime(55.45, now); // Rich analog chorus detune
-      oscSaw2.frequency.linearRampToValueAtTime(110.0, now + 4.3); // Octave bloom at aperture open
+        relicGain.gain.setValueAtTime(0.0001, now);
+        relicGain.gain.linearRampToValueAtTime(0.28, now + 0.6);
+        relicGain.gain.setValueAtTime(0.32, now + 3.6);
+        relicGain.gain.exponentialRampToValueAtTime(0.0001, now + 4.35);
 
-      oscSub.type = 'triangle';
-      oscSub.frequency.setValueAtTime(110.0, now);
+        relicFilter.connect(relicGain);
+        relicGain.connect(ctx.destination);
 
-      filterPad.type = 'lowpass';
-      filterPad.frequency.setValueAtTime(130, now);
-      filterPad.frequency.linearRampToValueAtTime(240, now + 1.9);
-      filterPad.frequency.exponentialRampToValueAtTime(680, now + 3.4); // Opens as iris/horizon opens
-      filterPad.Q.setValueAtTime(4.2, now);
+        relicFreqs.forEach((f, i) => {
+          const osc = ctx.createOscillator();
+          const vGain = ctx.createGain();
+          osc.type = i < 2 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(f, now);
+          osc.frequency.linearRampToValueAtTime(f * 1.008, now + 4.3);
+          vGain.gain.setValueAtTime(i === 0 ? 0.55 : i === 1 ? 0.35 : 0.18, now);
+          osc.connect(vGain);
+          vGain.connect(relicFilter);
+          osc.start(now);
+          osc.stop(now + 4.4);
+          activeNodesRef.current.push({ osc, gain: relicGain });
+        });
 
-      gainPad.gain.setValueAtTime(0.0001, now);
-      gainPad.gain.linearRampToValueAtTime(0.32, now + 0.45);
-      gainPad.gain.setValueAtTime(0.36, now + 3.6);
-      gainPad.gain.exponentialRampToValueAtTime(0.0001, now + 4.35);
+        // Heavy interlocking vault tumblers rotating into alignment before 3.1s unseal
+        [
+          { t: 0.45, p: 0.85, i: 0.75 },
+          { t: 1.15, p: 0.96, i: 0.85 },
+          { t: 1.90, p: 1.08, i: 1.0 },
+          { t: 2.52, p: 1.22, i: 1.05 },
+          { t: 2.86, p: 1.38, i: 1.1 }
+        ].forEach(({ t, p, i }) => triggerVaultTumbler(ctx, now + t, p, i));
+      } else {
+        // OPTION 1: DIGITAL CODE REVEAL — Warm Sub Pulse + Sonar Neural Pings + Telemetry Micro-Ticks
+        const oscSub = ctx.createOscillator();
+        const gainSub = ctx.createGain();
+        oscSub.type = 'sine';
+        oscSub.frequency.setValueAtTime(65.4, now);
+        oscSub.frequency.linearRampToValueAtTime(73.4, now + 4.3);
 
-      oscSaw1.connect(filterPad);
-      oscSaw2.connect(filterPad);
-      oscSub.connect(filterPad);
-      filterPad.connect(gainPad);
-      gainPad.connect(ctx.destination);
+        gainSub.gain.setValueAtTime(0.0001, now);
+        gainSub.gain.linearRampToValueAtTime(0.28, now + 0.5);
+        gainSub.gain.setValueAtTime(0.26, now + 3.7);
+        gainSub.gain.exponentialRampToValueAtTime(0.0001, now + 4.35);
 
-      oscSaw1.start(now);
-      oscSaw2.start(now);
-      oscSub.start(now);
-      oscSaw1.stop(now + 4.4);
-      oscSaw2.stop(now + 4.4);
-      oscSub.stop(now + 4.4);
+        oscSub.connect(gainSub);
+        gainSub.connect(ctx.destination);
+        oscSub.start(now);
+        oscSub.stop(now + 4.4);
+        activeNodesRef.current.push({ osc: oscSub, gain: gainSub });
 
-      activeNodesRef.current.push(
-        { osc: oscSaw1, gain: gainPad },
-        { osc: oscSaw2, gain: gainPad },
-        { osc: oscSub, gain: gainPad }
-      );
+        // 4 Glassy Sonar Ripple Pings synced to the outward blue rings
+        [0.18, 1.18, 2.18, 3.05].forEach((offset, idx) => {
+          const t = now + offset;
+          const oscPing = ctx.createOscillator();
+          const gainPing = ctx.createGain();
+          oscPing.type = 'sine';
+          const base = 528 + idx * 66;
+          oscPing.frequency.setValueAtTime(base, t);
+          oscPing.frequency.exponentialRampToValueAtTime(base * 1.02, t + 0.65);
 
-      // 2. Four Steady Cyber-Heartbeats (Tying Phase 1 Pulse into the Hologram)
-      [0.12, 1.15, 2.15, 3.15].forEach((offset, idx) => {
-        triggerCyberHeartbeat(ctx, now + offset, 0.75 + idx * 0.08);
-      });
+          gainPing.gain.setValueAtTime(0.0001, t);
+          gainPing.gain.linearRampToValueAtTime(0.16 + idx * 0.025, t + 0.012);
+          gainPing.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
 
-      // 3. Tron Arpeggiated Cyber-Grid Sequence (A Minor Add9: A3-B3-C4-E4-A4-E4-C4-B3)
-      const arpNotes = [220.0, 246.94, 261.63, 329.63, 440.0, 329.63, 261.63, 246.94];
-      const stepDur = 0.135;
-      for (let i = 0; i < 30; i++) {
-        const noteTime = now + 0.25 + i * stepDur;
-        if (noteTime > now + 4.25) break;
-        const oscArp = ctx.createOscillator();
-        const filterArp = ctx.createBiquadFilter();
-        const gainArp = ctx.createGain();
+          oscPing.connect(gainPing);
+          gainPing.connect(ctx.destination);
+          oscPing.start(t);
+          oscPing.stop(t + 0.75);
+          activeNodesRef.current.push({ osc: oscPing, gain: gainPing });
+        });
 
-        oscArp.type = 'sawtooth';
-        oscArp.frequency.setValueAtTime(arpNotes[i % arpNotes.length], noteTime);
-
-        filterArp.type = 'bandpass';
-        // Filter gradually opens as Stage 1 progresses
-        const progress = i / 30;
-        filterArp.frequency.setValueAtTime(450 + progress * 1400, noteTime);
-        filterArp.Q.setValueAtTime(3.5, noteTime);
-
-        const peak = 0.04 + progress * 0.12;
-        gainArp.gain.setValueAtTime(0.0001, noteTime);
-        gainArp.gain.linearRampToValueAtTime(peak, noteTime + 0.012);
-        gainArp.gain.exponentialRampToValueAtTime(0.0001, noteTime + stepDur * 0.85);
-
-        oscArp.connect(filterArp);
-        filterArp.connect(gainArp);
-        gainArp.connect(ctx.destination);
-
-        oscArp.start(noteTime);
-        oscArp.stop(noteTime + stepDur);
-        activeNodesRef.current.push({ osc: oscArp, gain: gainArp });
+        // Subtle awakening telemetry ticks as peripheral nodes ignite (1.8s - 4.1s)
+        const scaleHz = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0, 2093.0];
+        for (let i = 0; i < 16; i++) {
+          const t = now + 1.85 + i * 0.145;
+          triggerDigitalTick(ctx, t, scaleHz[i % scaleHz.length], 0.045 + (i / 16) * 0.06, 0.028);
+        }
       }
     } catch (e) {}
   };
 
-  // Cyber-Optic Laser Sweep when Iris snaps open / Horizon flares at 3.1s
-  const playApertureCyberSweep = () => {
+  // 3.1s TRANSITION ACCENT (Iris Unseal vs. Portal Dive)
+  const playApertureCyberSweep = (themeId = 'RIPPLE_WAVE') => {
     if (!sfxEnabledRef.current || isRedirectingRef.current) return;
     try {
       const ctx = audioCtxRef.current;
       if (!ctx) return;
       const now = ctx.currentTime;
+      const isPandora = themeId === 'APERTURE_VORTEX';
 
-      const oscSweep = ctx.createOscillator();
-      const filterSweep = ctx.createBiquadFilter();
-      const gainSweep = ctx.createGain();
+      if (isPandora) {
+        // PANDORA'S BOX UNSEALING: Heavy Latch Release + Pressurized Ancient Air Hiss + Shimmer Bloom
+        triggerVaultTumbler(ctx, now, 1.55, 1.25);
 
-      oscSweep.type = 'sawtooth';
-      oscSweep.frequency.setValueAtTime(165, now);
-      oscSweep.frequency.exponentialRampToValueAtTime(660, now + 0.55);
+        const noiseSrc = ctx.createBufferSource();
+        noiseSrc.buffer = createNoiseBuffer(ctx, 1.15);
+        const airFilter = ctx.createBiquadFilter();
+        const airGain = ctx.createGain();
 
-      filterSweep.type = 'bandpass';
-      filterSweep.frequency.setValueAtTime(300, now);
-      filterSweep.frequency.exponentialRampToValueAtTime(2200, now + 0.55);
-      filterSweep.Q.setValueAtTime(5.0, now);
+        airFilter.type = 'bandpass';
+        airFilter.frequency.setValueAtTime(2800, now + 0.03);
+        airFilter.frequency.exponentialRampToValueAtTime(420, now + 1.05);
+        airFilter.Q.setValueAtTime(2.6, now);
 
-      gainSweep.gain.setValueAtTime(0.0001, now);
-      gainSweep.gain.linearRampToValueAtTime(0.28, now + 0.08);
-      gainSweep.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+        airGain.gain.setValueAtTime(0.0001, now);
+        airGain.gain.linearRampToValueAtTime(0.32, now + 0.07);
+        airGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.08);
 
-      oscSweep.connect(filterSweep);
-      filterSweep.connect(gainSweep);
-      gainSweep.connect(ctx.destination);
+        noiseSrc.connect(airFilter);
+        airFilter.connect(airGain);
+        airGain.connect(ctx.destination);
+        noiseSrc.start(now);
+        noiseSrc.stop(now + 1.12);
 
-      oscSweep.start(now);
-      oscSweep.stop(now + 0.7);
-      activeNodesRef.current.push({ osc: oscSweep, gain: gainSweep });
+        // Eerie escaping resonance shimmer
+        [392.0, 587.33, 932.33].forEach((freq) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq * 0.96, now + 0.05);
+          osc.frequency.exponentialRampToValueAtTime(freq, now + 0.9);
+          gain.gain.setValueAtTime(0.0001, now + 0.05);
+          gain.gain.linearRampToValueAtTime(0.11, now + 0.25);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.1);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + 0.05);
+          osc.stop(now + 1.15);
+          activeNodesRef.current.push({ osc, gain });
+        });
+
+        activeNodesRef.current.push({ src: noiseSrc, gain: airGain });
+      } else {
+        // DIGITAL CODE REVEAL: Clean Glassy Data-Link Dive Sweep
+        const oscSweep = ctx.createOscillator();
+        const filterSweep = ctx.createBiquadFilter();
+        const gainSweep = ctx.createGain();
+
+        oscSweep.type = 'triangle';
+        oscSweep.frequency.setValueAtTime(260, now);
+        oscSweep.frequency.exponentialRampToValueAtTime(1180, now + 0.65);
+
+        filterSweep.type = 'bandpass';
+        filterSweep.frequency.setValueAtTime(520, now);
+        filterSweep.frequency.exponentialRampToValueAtTime(2600, now + 0.65);
+        filterSweep.Q.setValueAtTime(4.0, now);
+
+        gainSweep.gain.setValueAtTime(0.0001, now);
+        gainSweep.gain.linearRampToValueAtTime(0.24, now + 0.08);
+        gainSweep.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+
+        oscSweep.connect(filterSweep);
+        filterSweep.connect(gainSweep);
+        gainSweep.connect(ctx.destination);
+        oscSweep.start(now);
+        oscSweep.stop(now + 0.76);
+        activeNodesRef.current.push({ osc: oscSweep, gain: gainSweep });
+      }
     } catch (e) {}
   };
 
-  // STAGE 2 (4.4s - 9.0s): ACCELERATING HEARTBEAT + DAFT PUNK POLY-SYNTH RISER & DATA STREAM
-  const playRevealTensionRiser = () => {
+  // STAGE 2 (4.4s - 9.0s)
+  const playRevealTensionRiser = (themeId = 'RIPPLE_WAVE') => {
     if (!sfxEnabledRef.current || isRedirectingRef.current) return;
     try {
       const ctx = audioCtxRef.current;
@@ -1510,118 +1636,162 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
 
       const now = ctx.currentTime;
       const duration = 4.55;
+      const isPandora = themeId === 'APERTURE_VORTEX';
 
-      // 1. Dual Detuned Tron Poly-Synth Riser (Octave & Fifth Harmonic Climb)
-      const oscLow = ctx.createOscillator();
-      const oscDetune = ctx.createOscillator();
-      const oscFifth = ctx.createOscillator();
-      const filterRiser = ctx.createBiquadFilter();
-      const gainRiser = ctx.createGain();
+      if (isPandora) {
+        // PANDORA'S BOX UNLEASHED: Ethereal Choir-Formant Mystery Swell + Accelerating Cryptex Wheel Ticks
+        const choirFilter1 = ctx.createBiquadFilter();
+        const choirFilter2 = ctx.createBiquadFilter();
+        const choirGain = ctx.createGain();
 
-      oscLow.type = 'sawtooth';
-      oscLow.frequency.setValueAtTime(110, now);
-      oscLow.frequency.exponentialRampToValueAtTime(440, now + duration);
+        choirFilter1.type = 'bandpass';
+        choirFilter1.frequency.setValueAtTime(360, now);
+        choirFilter1.frequency.exponentialRampToValueAtTime(1450, now + duration);
+        choirFilter1.Q.setValueAtTime(3.2, now);
 
-      oscDetune.type = 'sawtooth';
-      oscDetune.frequency.setValueAtTime(110.8, now);
-      oscDetune.frequency.exponentialRampToValueAtTime(443.2, now + duration);
+        choirFilter2.type = 'bandpass';
+        choirFilter2.frequency.setValueAtTime(880, now);
+        choirFilter2.frequency.exponentialRampToValueAtTime(2650, now + duration);
+        choirFilter2.Q.setValueAtTime(3.6, now);
 
-      oscFifth.type = 'triangle';
-      oscFifth.frequency.setValueAtTime(164.81, now);
-      oscFifth.frequency.exponentialRampToValueAtTime(659.25, now + duration);
+        choirGain.gain.setValueAtTime(0.0001, now);
+        choirGain.gain.linearRampToValueAtTime(0.24, now + 0.7);
+        choirGain.gain.exponentialRampToValueAtTime(0.56, now + duration - 0.12);
+        choirGain.gain.linearRampToValueAtTime(0.0001, now + duration);
 
-      filterRiser.type = 'lowpass';
-      filterRiser.frequency.setValueAtTime(220, now);
-      filterRiser.frequency.exponentialRampToValueAtTime(3800, now + duration);
-      filterRiser.Q.setValueAtTime(4.5, now);
+        choirFilter1.connect(choirGain);
+        choirFilter2.connect(choirGain);
+        choirGain.connect(ctx.destination);
 
-      gainRiser.gain.setValueAtTime(0.0001, now);
-      gainRiser.gain.linearRampToValueAtTime(0.24, now + 0.5);
-      gainRiser.gain.exponentialRampToValueAtTime(0.55, now + duration - 0.12);
-      gainRiser.gain.linearRampToValueAtTime(0.0001, now + duration);
+        // Mysterious suspended Pandora voicing (C3, G3, D4, Eb4, Bb4 — subtle rising pitch tension)
+        [130.81, 196.0, 293.66, 311.13, 466.16].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const vGain = ctx.createGain();
+          osc.type = idx % 2 === 0 ? 'triangle' : 'sawtooth';
+          osc.frequency.setValueAtTime(freq, now);
+          osc.frequency.exponentialRampToValueAtTime(freq * 1.12, now + duration);
+          vGain.gain.setValueAtTime(idx % 2 === 0 ? 0.24 : 0.11, now);
+          osc.connect(vGain);
+          vGain.connect(choirFilter1);
+          vGain.connect(choirFilter2);
+          osc.start(now);
+          osc.stop(now + duration + 0.06);
+          activeNodesRef.current.push({ osc, gain: choirGain });
+        });
 
-      oscLow.connect(filterRiser);
-      oscDetune.connect(filterRiser);
-      oscFifth.connect(filterRiser);
-      filterRiser.connect(gainRiser);
-      gainRiser.connect(ctx.destination);
+        // Accelerating ancient cryptex / circular wheel clicks
+        let tCursor = 0.08;
+        let step = 0.34;
+        let idx = 0;
+        while (tCursor < duration - 0.12) {
+          const progress = tCursor / duration;
+          triggerVaultTumbler(ctx, now + tCursor, 0.9 + progress * 0.95, 0.35 + progress * 0.5);
+          step = Math.max(0.075, step * 0.91);
+          tCursor += step;
+          idx += 1;
+          if (idx > 48) break;
+        }
+      } else {
+        // DIGITAL CODE REVEAL: Sleek Rising Neural Carrier + Rapid Crystalline Code-Decoding Stream
+        const oscCarrier = ctx.createOscillator();
+        const oscHarmonic = ctx.createOscillator();
+        const filterCarrier = ctx.createBiquadFilter();
+        const gainCarrier = ctx.createGain();
 
-      oscLow.start(now);
-      oscDetune.start(now);
-      oscFifth.start(now);
-      oscLow.stop(now + duration + 0.05);
-      oscDetune.stop(now + duration + 0.05);
-      oscFifth.stop(now + duration + 0.05);
+        oscCarrier.type = 'sine';
+        oscCarrier.frequency.setValueAtTime(110, now);
+        oscCarrier.frequency.exponentialRampToValueAtTime(330, now + duration);
 
-      activeNodesRef.current.push(
-        { osc: oscLow, gain: gainRiser },
-        { osc: oscDetune, gain: gainRiser },
-        { osc: oscFifth, gain: gainRiser }
-      );
+        oscHarmonic.type = 'triangle';
+        oscHarmonic.frequency.setValueAtTime(220, now);
+        oscHarmonic.frequency.exponentialRampToValueAtTime(660, now + duration);
 
-      // 2. Accelerating Heartbeat Pulse (Ties emotional memory rush to the spinning vortex)
-      const beatOffsets = [0.05, 0.85, 1.55, 2.15, 2.65, 3.08, 3.44, 3.74, 3.99, 4.20, 4.38];
-      beatOffsets.forEach((offset, idx) => {
-        const progress = idx / beatOffsets.length;
-        triggerCyberHeartbeat(ctx, now + offset, 0.7 + progress * 0.5);
-      });
+        filterCarrier.type = 'lowpass';
+        filterCarrier.frequency.setValueAtTime(340, now);
+        filterCarrier.frequency.exponentialRampToValueAtTime(2800, now + duration);
 
-      // 3. High-Speed Holographic Data-Stream Arpeggiator
-      const crystalNotes = [440, 523.25, 659.25, 783.99, 880, 1046.5, 1318.5, 1567.98];
-      const totalArpSteps = 44;
-      const arpStep = duration / totalArpSteps;
-      for (let i = 0; i < totalArpSteps; i++) {
-        const t = now + i * arpStep;
-        const progress = i / totalArpSteps;
-        const oscBlip = ctx.createOscillator();
-        const gainBlip = ctx.createGain();
+        gainCarrier.gain.setValueAtTime(0.0001, now);
+        gainCarrier.gain.linearRampToValueAtTime(0.18, now + 0.5);
+        gainCarrier.gain.exponentialRampToValueAtTime(0.38, now + duration - 0.12);
+        gainCarrier.gain.linearRampToValueAtTime(0.0001, now + duration);
 
-        oscBlip.type = 'sine';
-        const baseFreq = crystalNotes[i % crystalNotes.length] * (1 + progress * 0.5);
-        oscBlip.frequency.setValueAtTime(baseFreq, t);
+        oscCarrier.connect(filterCarrier);
+        oscHarmonic.connect(filterCarrier);
+        filterCarrier.connect(gainCarrier);
+        gainCarrier.connect(ctx.destination);
 
-        const blipPeak = 0.03 + Math.pow(progress, 1.6) * 0.16;
-        gainBlip.gain.setValueAtTime(0.0001, t);
-        gainBlip.gain.linearRampToValueAtTime(blipPeak, t + 0.008);
-        gainBlip.gain.exponentialRampToValueAtTime(0.0001, t + arpStep * 0.85);
+        oscCarrier.start(now);
+        oscHarmonic.start(now);
+        oscCarrier.stop(now + duration + 0.05);
+        oscHarmonic.stop(now + duration + 0.05);
+        activeNodesRef.current.push(
+          { osc: oscCarrier, gain: gainCarrier },
+          { osc: oscHarmonic, gain: gainCarrier }
+        );
 
-        oscBlip.connect(gainBlip);
-        gainBlip.connect(ctx.destination);
-
-        oscBlip.start(t);
-        oscBlip.stop(t + arpStep);
-        activeNodesRef.current.push({ osc: oscBlip, gain: gainBlip });
+        // Accelerating crystalline digital decryption stream
+        const codeScale = [880, 1046.5, 1174.66, 1318.51, 1567.98, 1760, 2093, 2349.32, 2637.02];
+        let tCursor = 0.06;
+        let step = 0.15;
+        let n = 0;
+        while (tCursor < duration - 0.08) {
+          const progress = tCursor / duration;
+          const noteFreq = codeScale[(n * 5 + 3) % codeScale.length] * (1 + progress * 0.25);
+          triggerDigitalTick(ctx, now + tCursor, noteFreq, 0.055 + progress * 0.14, 0.026);
+          step = Math.max(0.048, step * 0.965);
+          tCursor += step;
+          n += 1;
+          if (n > 68) break;
+        }
       }
     } catch (e) {}
   };
 
-  // 9.0s: Vacuum Sub Power-Down before the 600ms dramatic silence
-  const playVacuumPowerDown = () => {
+  // 9.0s: Vacuum Power-Down before the 600ms dramatic silence
+  const playVacuumPowerDown = (themeId = 'RIPPLE_WAVE') => {
     if (!sfxEnabledRef.current || isRedirectingRef.current) return;
     try {
       const ctx = audioCtxRef.current;
       if (!ctx) return;
       const now = ctx.currentTime;
+      const isPandora = themeId === 'APERTURE_VORTEX';
 
       const oscDown = ctx.createOscillator();
       const gainDown = ctx.createGain();
-
       oscDown.type = 'sine';
-      oscDown.frequency.setValueAtTime(380, now);
-      oscDown.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+      oscDown.frequency.setValueAtTime(isPandora ? 420 : 620, now);
+      oscDown.frequency.exponentialRampToValueAtTime(34, now + 0.24);
 
-      gainDown.gain.setValueAtTime(0.35, now);
-      gainDown.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      gainDown.gain.setValueAtTime(0.32, now);
+      gainDown.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
 
       oscDown.connect(gainDown);
       gainDown.connect(ctx.destination);
       oscDown.start(now);
-      oscDown.stop(now + 0.25);
+      oscDown.stop(now + 0.28);
+
+      if (isPandora) {
+        // Short reverse-air vacuum pull
+        const noiseSrc = ctx.createBufferSource();
+        noiseSrc.buffer = createNoiseBuffer(ctx, 0.26);
+        const bp = ctx.createBiquadFilter();
+        const nGain = ctx.createGain();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1600, now);
+        bp.frequency.exponentialRampToValueAtTime(220, now + 0.22);
+        nGain.gain.setValueAtTime(0.24, now);
+        nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+        noiseSrc.connect(bp);
+        bp.connect(nGain);
+        nGain.connect(ctx.destination);
+        noiseSrc.start(now);
+        noiseSrc.stop(now + 0.25);
+      }
     } catch (e) {}
   };
 
-  // STAGE 3 (9.6s): SINGULARITY IMPACT — TRON LEGACY BRASS CHORD + SUB-DROP + CRYSTAL LOCK
-  const playRevealConvergenceImpact = () => {
+  // STAGE 3 (9.6s - 10.9s+): SYNCHRONIZED SCRAMBLE LOCK-IN + THEME FINALE CHORD
+  const playRevealConvergenceImpact = (themeId = 'RIPPLE_WAVE', nonSpaceCount = 6) => {
     if (!sfxEnabledRef.current || isRedirectingRef.current) return;
     try {
       const ctx = audioCtxRef.current;
@@ -1629,85 +1799,107 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume().catch(() => {});
 
       const now = ctx.currentTime;
+      const isPandora = themeId === 'APERTURE_VORTEX';
+      const safeCount = Math.max(1, Math.min(20, Number(nonSpaceCount || 6)));
 
-      // 1. Seismic Sub-Drop (150Hz -> 28Hz)
-      const oscSub = ctx.createOscillator();
-      const gainSub = ctx.createGain();
-      oscSub.type = 'sine';
-      oscSub.frequency.setValueAtTime(150, now);
-      oscSub.frequency.exponentialRampToValueAtTime(28, now + 0.75);
+      // 1. Rapid background scramble micro-ticks during 0.00s - 1.10s
+      for (let i = 0; i < 22; i++) {
+        const t = now + i * 0.048;
+        const f = isPandora
+          ? 920 + ((i * 197) % 900)
+          : 1200 + ((i * 251) % 1300);
+        triggerDigitalTick(ctx, t, f, 0.045, 0.02);
+      }
 
-      gainSub.gain.setValueAtTime(0.0001, now);
-      gainSub.gain.linearRampToValueAtTime(1.85, now + 0.018);
-      gainSub.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
+      // 2. Crisp per-character lock-in ticks synced to NeonScrambleReveal's exact left-to-right thresholds (280ms -> 1140ms)
+      for (let idx = 0; idx < safeCount; idx++) {
+        const lockOffsetSec = (280 + (idx / safeCount) * 860) / 1000;
+        const lockTime = now + lockOffsetSec;
+        if (isPandora) {
+          triggerVaultTumbler(ctx, lockTime, 1.15 + (idx / safeCount) * 0.65, 0.65);
+        } else {
+          const lockFreq = 1318.5 + (idx / safeCount) * 780;
+          triggerDigitalTick(ctx, lockTime, lockFreq, 0.18, 0.055);
+        }
+      }
 
-      oscSub.connect(gainSub);
-      gainSub.connect(ctx.destination);
-      oscSub.start(now);
-      oscSub.stop(now + 1.2);
+      // 3. Final Lock-In Resolution Payoff right as the full word settles (~1.16s)
+      const finalTime = now + 1.16;
 
-      // 2. Daft Punk / Tron: Legacy Detuned CS-80 Synth Brass Chord (A2 - E3 - A3 - B3 - C4 - E4 - A4)
-      const brassFilter = ctx.createBiquadFilter();
-      const brassGain = ctx.createGain();
+      if (isPandora) {
+        // PANDORA'S BOX UNVEILING: Deep Temple-Gong Sub-Boom + Radiant Celestial Bell Chord
+        const oscBoom = ctx.createOscillator();
+        const gainBoom = ctx.createGain();
+        oscBoom.type = 'sine';
+        oscBoom.frequency.setValueAtTime(118, finalTime);
+        oscBoom.frequency.exponentialRampToValueAtTime(32, finalTime + 1.1);
 
-      brassFilter.type = 'lowpass';
-      brassFilter.frequency.setValueAtTime(180, now);
-      brassFilter.frequency.exponentialRampToValueAtTime(2600, now + 0.08); // Brass bite on impact
-      brassFilter.frequency.exponentialRampToValueAtTime(580, now + 1.4);   // Warm cinematic sustain
-      brassFilter.frequency.exponentialRampToValueAtTime(220, now + 3.2);
-      brassFilter.Q.setValueAtTime(2.4, now);
+        gainBoom.gain.setValueAtTime(0.0001, finalTime);
+        gainBoom.gain.linearRampToValueAtTime(1.25, finalTime + 0.02);
+        gainBoom.gain.exponentialRampToValueAtTime(0.0001, finalTime + 1.6);
 
-      brassGain.gain.setValueAtTime(0.0001, now);
-      brassGain.gain.linearRampToValueAtTime(0.42, now + 0.035);
-      brassGain.gain.setValueAtTime(0.36, now + 0.9);
-      brassGain.gain.exponentialRampToValueAtTime(0.0001, now + 3.3);
+        oscBoom.connect(gainBoom);
+        gainBoom.connect(ctx.destination);
+        oscBoom.start(finalTime);
+        oscBoom.stop(finalTime + 1.65);
+        activeNodesRef.current.push({ osc: oscBoom, gain: gainBoom });
 
-      brassFilter.connect(brassGain);
-      brassGain.connect(ctx.destination);
+        // Shimmering open-fifth celestial Pandora chord (C4, G4, D5, G5, B5, E6)
+        [261.63, 392.0, 587.33, 783.99, 987.77, 1318.51].forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = i < 2 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(freq, finalTime);
 
-      const chordVoicing = [
-        { freq: 110.0, type: 'sawtooth' },   // A2
-        { freq: 110.45, type: 'sawtooth' },  // A2 detuned
-        { freq: 164.81, type: 'sawtooth' },  // E3 (5th)
-        { freq: 220.0, type: 'sawtooth' },   // A3
-        { freq: 246.94, type: 'triangle' },  // B3 (Emotional 9th)
-        { freq: 329.63, type: 'sawtooth' },  // E4
-        { freq: 440.0, type: 'triangle' },   // A4
-      ];
+          const peak = i < 2 ? 0.16 : 0.11;
+          gain.gain.setValueAtTime(0.0001, finalTime);
+          gain.gain.linearRampToValueAtTime(peak, finalTime + 0.03 + i * 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, finalTime + 3.2);
 
-      chordVoicing.forEach(({ freq, type }) => {
-        const osc = ctx.createOscillator();
-        const voiceGain = ctx.createGain();
-        osc.type = type;
-        osc.frequency.setValueAtTime(freq, now);
-        voiceGain.gain.setValueAtTime(0.18, now);
-        osc.connect(voiceGain);
-        voiceGain.connect(brassFilter);
-        osc.start(now);
-        osc.stop(now + 3.4);
-      });
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(finalTime);
+          osc.stop(finalTime + 3.3);
+          activeNodesRef.current.push({ osc, gain });
+        });
+      } else {
+        // DIGITAL CODE LOCKED: Clean Sub-Thud + Crystalline Harmonic Decryption Chime
+        const oscSub = ctx.createOscillator();
+        const gainSub = ctx.createGain();
+        oscSub.type = 'sine';
+        oscSub.frequency.setValueAtTime(135, finalTime);
+        oscSub.frequency.exponentialRampToValueAtTime(38, finalTime + 0.55);
 
-      // 3. Holographic Glass Data-Lock Ping (High Crystalline E6 + A6)
-      [1318.51, 1760.0].forEach((freq, idx) => {
-        const oscPing = ctx.createOscillator();
-        const gainPing = ctx.createGain();
-        oscPing.type = 'sine';
-        oscPing.frequency.setValueAtTime(freq, now);
+        gainSub.gain.setValueAtTime(0.0001, finalTime);
+        gainSub.gain.linearRampToValueAtTime(0.95, finalTime + 0.015);
+        gainSub.gain.exponentialRampToValueAtTime(0.0001, finalTime + 0.85);
 
-        gainPing.gain.setValueAtTime(0.0001, now);
-        gainPing.gain.linearRampToValueAtTime(idx === 0 ? 0.28 : 0.2, now + 0.01);
-        gainPing.gain.exponentialRampToValueAtTime(0.0001, now + 2.2);
+        oscSub.connect(gainSub);
+        gainSub.connect(ctx.destination);
+        oscSub.start(finalTime);
+        oscSub.stop(finalTime + 0.9);
+        activeNodesRef.current.push({ osc: oscSub, gain: gainSub });
 
-        oscPing.connect(gainPing);
-        gainPing.connect(ctx.destination);
-        oscPing.start(now);
-        oscPing.stop(now + 2.3);
-      });
+        // Glassy D-major-add9 resolution chime (D5, A5, E6, F#6)
+        [587.33, 880.0, 1318.51, 1479.98].forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, finalTime);
 
-      // 4. Final Echo Heartbeat 1.1s after the name locks (The memory lives on)
-      triggerCyberHeartbeat(ctx, now + 1.15, 0.55);
+          gain.gain.setValueAtTime(0.0001, finalTime);
+          gain.gain.linearRampToValueAtTime(0.15 - i * 0.02, finalTime + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.0001, finalTime + 2.3);
 
-      if (navigator.vibrate) navigator.vibrate([50, 60, 140]);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(finalTime);
+          osc.stop(finalTime + 2.4);
+          activeNodesRef.current.push({ osc, gain });
+        });
+      }
+
+      if (navigator.vibrate) navigator.vibrate([40, 50, 110]);
     } catch (e) {}
   };
 
@@ -1946,9 +2138,14 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
     clearTimeout(timerRef.current);
     applyTorch(false);
 
-    if (incomingTheme) setRevealTheme(incomingTheme);
+    const activeTheme = incomingTheme || revealThemeRef.current || 'RIPPLE_WAVE';
+    if (incomingTheme) {
+      setRevealTheme(incomingTheme);
+      revealThemeRef.current = incomingTheme;
+    }
 
     const finalWord = (wordToReveal || kickerWordRef.current || 'JAMES').trim();
+    const nonSpaceCount = Math.max(1, finalWord.replace(/\s+/g, '').length);
     setRevealWord(finalWord);
     setConvergeActive(false);
     setEmblemVisible(false);
@@ -1958,7 +2155,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
     setVortexFlare(false);
 
     setStagePhase('STAGE_1');
-    playRevealSubDrone();
+    playRevealSubDrone(activeTheme);
     const tEmblemIn = setTimeout(() => setEmblemVisible(true), 80);
 
     const tMidStage1 = setTimeout(() => {
@@ -1967,7 +2164,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
 
     const tOpenStage1 = setTimeout(() => {
       setShutterStage('OPEN_VORTEX');
-      playApertureCyberSweep();
+      playApertureCyberSweep(activeTheme);
     }, 3100);
 
     const tEmblemOut = setTimeout(() => {
@@ -1976,7 +2173,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
 
     const tStormIn = setTimeout(() => {
       setStagePhase('STAGE_2');
-      playRevealTensionRiser();
+      playRevealTensionRiser(activeTheme);
       setTimeout(() => setStormVisible(true), 60);
     }, 4400);
 
@@ -1992,12 +2189,12 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
     const tStormOut = setTimeout(() => {
       setStormVisible(false);
       stopActiveSynthNodes();
-      playVacuumPowerDown();
+      playVacuumPowerDown(activeTheme);
     }, 9000);
 
     const tConverge = setTimeout(() => {
       setStagePhase('CONVERGE');
-      playRevealConvergenceImpact();
+      playRevealConvergenceImpact(activeTheme, nonSpaceCount);
       setTimeout(() => setConvergeActive(true), 60);
     }, 9600);
 
@@ -2046,7 +2243,17 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
     const themeRef = ref(db, `${roomID}/revealStyle`);
     const unsubTheme = onValue(themeRef, (snapshot) => {
       const val = snapshot.val();
-      if (val) setRevealTheme(String(val));
+      if (val) {
+        const nextTheme = String(val);
+        setRevealTheme(nextTheme);
+        revealThemeRef.current = nextTheme;
+      }
+    });
+
+    const captionRef = ref(db, `${roomID}/postLockCaption`);
+    const unsubCaption = onValue(captionRef, (snapshot) => {
+      const val = snapshot.val();
+      setPostLockCaption(val ? String(val).trim() : '');
     });
 
     const sfxRef = ref(db, `${roomID}/sfxEnabled`);
@@ -2107,6 +2314,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       unsubText();
       unsubHoldUp();
       unsubTheme();
+      unsubCaption();
       unsubSfx();
       unsubIntensity();
       clearTimeout(timerRef.current);
@@ -2402,6 +2610,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
           fontSizeVw={revealFontSizeVw}
           wordSpaceEm={revealWordSpaceEm}
           letterSpacingEm={revealLetterSpacingEm}
+          postLockCaption={postLockCaption}
         />
       )}
 
@@ -2594,6 +2803,11 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     const saved = localStorage.getItem('magicSfxEnabled');
     return saved !== null ? JSON.parse(saved) : true;
   });
+  const [postLockCaption, setPostLockCaption] = useState(() => localStorage.getItem('magicPostLockCaption') || '');
+  const [postLockCaptionEnabled, setPostLockCaptionEnabled] = useState(() => {
+    const saved = localStorage.getItem('magicPostLockCaptionEnabled');
+    return saved !== null ? JSON.parse(saved) : false;
+  });
 
   const [flashIntensity, setFlashIntensity] = useState(() => {
     const saved = localStorage.getItem('magicFlashIntensity');
@@ -2760,6 +2974,12 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
             if (localStorage.getItem('magicFlashIntensity') === null && typeof s.flashIntensity === 'number') {
               setFlashIntensity(Math.max(0, Math.min(100, s.flashIntensity)));
             }
+            if (!localStorage.getItem('magicPostLockCaption') && typeof s.postLockCaption === 'string' && s.postLockCaption) {
+              setPostLockCaption(s.postLockCaption);
+            }
+            if (localStorage.getItem('magicPostLockCaptionEnabled') === null && typeof s.postLockCaptionEnabled === 'boolean') {
+              setPostLockCaptionEnabled(s.postLockCaptionEnabled);
+            }
           }
 
           // Restore Recorded Choreography if local is empty
@@ -2923,10 +3143,15 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
       localStorage.setItem('magicInjectSyncing', JSON.stringify(isInjectSyncing));
       localStorage.setItem('magicRedirectUrl', redirectUrl);
       localStorage.setItem('magicFeedbackUrl', feedbackUrl);
+      localStorage.setItem('magicPostLockCaption', postLockCaption);
+      localStorage.setItem('magicPostLockCaptionEnabled', JSON.stringify(postLockCaptionEnabled));
     } catch (e) {}
 
     const activeFeedback = (feedbackUrl && feedbackUrl.trim() !== '') ? feedbackUrl.trim() : DEFAULT_FEEDBACK_URL;
     set(ref(db, `${roomID}/feedbackUrl`), activeFeedback).catch(() => {});
+
+    const activeCaption = postLockCaptionEnabled ? postLockCaption.trim() : '';
+    set(ref(db, `${roomID}/postLockCaption`), activeCaption).catch(() => {});
 
     if (isCloudHydratedRef.current) {
       set(ref(db, `${roomID}/masterBackup/settings`), {
@@ -2938,10 +3163,12 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
         revealTheme,
         sfxEnabled,
         flashIntensity,
+        postLockCaption,
+        postLockCaptionEnabled,
         updatedAt: Date.now()
       }).catch(() => {});
     }
-  }, [injectUrl, injectKey, isInjectSyncing, redirectUrl, feedbackUrl, revealTheme, sfxEnabled, flashIntensity, roomID]);
+  }, [injectUrl, injectKey, isInjectSyncing, redirectUrl, feedbackUrl, revealTheme, sfxEnabled, flashIntensity, postLockCaption, postLockCaptionEnabled, roomID]);
 
   useEffect(() => {
     let timer;
@@ -4024,6 +4251,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
               fontSizeVw={masterFontSizeVw}
               wordSpaceEm={masterWordSpaceEm}
               letterSpacingEm={masterLetterSpacingEm}
+              postLockCaption={postLockCaptionEnabled ? postLockCaption.trim() : ''}
             />
           )}
         </div>
@@ -4137,7 +4365,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
               })}
             </div>
 
-            {/* LIVE AUDIENCE SFX TOGGLE */}
+            {/* LIVE AUDIENCE SFX TOGGLE (SHOWS ACTIVE THEME SOUNDSCAPE) */}
             <button
               type="button"
               onClick={() => setSfxEnabled((prev) => !prev)}
@@ -4147,9 +4375,57 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
                   : 'bg-zinc-950 border-zinc-800 text-zinc-500'
               }`}
             >
-              <span>🔊 AUDIENCE REVEAL SFX</span>
-              <span className="font-mono font-black">{sfxEnabled ? 'ENABLED' : 'MUTED'}</span>
+              <span className="truncate pr-2">
+                🔊 SFX • {revealTheme === 'APERTURE_VORTEX' ? "PANDORA'S BOX" : 'DIGITAL CODE'}
+              </span>
+              <span className="font-mono font-black shrink-0">{sfxEnabled ? 'ENABLED' : 'MUTED'}</span>
             </button>
+          </div>
+
+          {/* OPTIONAL POST-LOCK CAPTION (FADES IN AFTER NAME LOCKS) */}
+          <div className="flex flex-col w-full space-y-2">
+            <label className="text-[10px] text-zinc-500 font-bold uppercase tracking-widest">
+              Post-Lock Caption (Optional • Fades In After Lock)
+            </label>
+            <div className="flex space-x-2 items-center">
+              <input
+                type="text"
+                value={postLockCaption}
+                onChange={(e) => setPostLockCaption(e.target.value)}
+                className="flex-1 bg-black border border-zinc-800 text-zinc-300 rounded px-3 py-2 text-base sm:text-xs outline-none focus:border-zinc-500 transition-colors"
+                placeholder="e.g. SAY HELLO TO / THINKING OF"
+              />
+              <button
+                type="button"
+                onClick={() => setPostLockCaptionEnabled((prev) => !prev)}
+                className={`w-16 h-10 rounded font-bold text-[10px] tracking-widest transition-colors border shrink-0 ${
+                  postLockCaptionEnabled
+                    ? 'bg-cyan-600 border-cyan-400 text-white shadow-[0_0_12px_rgba(0,240,255,0.4)]'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                }`}
+              >
+                {postLockCaptionEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {['THINKING OF', 'SAY HELLO TO', 'IN YOUR HEART'].map((presetText) => (
+                <button
+                  key={presetText}
+                  type="button"
+                  onClick={() => {
+                    setPostLockCaption(presetText);
+                    setPostLockCaptionEnabled(true);
+                  }}
+                  className={`px-2 py-1 rounded text-[9px] font-mono font-bold uppercase tracking-wider border transition-colors ${
+                    postLockCaptionEnabled && postLockCaption.trim().toUpperCase() === presetText
+                      ? 'bg-cyan-950/80 border-cyan-400 text-cyan-200'
+                      : 'bg-black border-zinc-800 text-zinc-500'
+                  }`}
+                >
+                  {presetText}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="w-full bg-black/50 border border-zinc-800 rounded-lg p-3 flex flex-col space-y-2">
