@@ -1727,7 +1727,6 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
   const [postLockCaption, setPostLockCaption] = useState('');
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const sfxEnabledRef = useRef(true);
-  const [holdUpPromptActive, setHoldUpPromptActive] = useState(true);
   const [uiReady, setUiReady] = useState(false);
 
   const [promptIndex, setPromptIndex] = useState(0);
@@ -2266,12 +2265,6 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       kickerWordRef.current = cleaned;
     });
 
-    const holdUpRef = ref(db, `${roomID}/promptHoldUp`);
-    const unsubHoldUp = onValue(holdUpRef, (snapshot) => {
-      const val = snapshot.val();
-      setHoldUpPromptActive(val === null ? true : Boolean(val));
-    });
-
     const themeRef = ref(db, `${roomID}/revealStyle`);
     const unsubTheme = onValue(themeRef, (snapshot) => {
       const val = snapshot.val();
@@ -2344,7 +2337,6 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       unsubFeedback();
       unsubCommand();
       unsubText();
-      unsubHoldUp();
       unsubTheme();
       unsubCaption();
       unsubSfx();
@@ -2788,18 +2780,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
               </div>
             </div>
 
-            <div className="absolute bottom-14 left-0 right-0 w-full text-center px-6 pointer-events-none z-20 space-y-2.5">
-              <div
-                className={`transition-all duration-1000 ease-in-out ${
-                  holdUpPromptActive
-                    ? 'opacity-100 translate-y-0'
-                    : 'opacity-0 translate-y-2 pointer-events-none'
-                }`}
-              >
-                <h1 className="text-[26px] sm:text-[28px] font-black uppercase tracking-[0.15em] leading-tight">
-                  Hold up your<br/>phone
-                </h1>
-              </div>
+            <div className="absolute bottom-14 left-0 right-0 w-full text-center px-6 pointer-events-none z-20">
               <p className={`text-[10px] font-bold uppercase tracking-[0.28em] ${isHighContrastFlash ? 'text-zinc-300' : 'text-zinc-400'}`}>
                 Let their memory fill the room
               </p>
@@ -4735,7 +4716,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
             }`} />
             <div className="flex flex-col min-w-0 flex-1">
               <span className="text-[8px] font-bold uppercase tracking-[0.2em] text-zinc-500 truncate">
-                {holdUpPromptSent ? 'Live API Peek • Hold-Up Active' : 'Live API Peek • Waiting New Poll'}
+                {holdUpPromptSent ? 'Live API Peek • New Peek Ready' : 'Live API Peek • Waiting New Poll'}
               </span>
               <span className={`text-sm font-mono font-black tracking-widest uppercase truncate ${
                 holdUpPromptSent ? 'text-green-400' : peekedWord ? 'text-zinc-300' : 'text-zinc-600'
