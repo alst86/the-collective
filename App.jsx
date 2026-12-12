@@ -2900,6 +2900,8 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
   const isBaselineCaptureRef = useRef(true);
   const [holdUpPromptSent, setHoldUpPromptSent] = useState(false);
   const [isPeekEditorOpen, setIsPeekEditorOpen] = useState(false);
+  const isPeekEditorOpenRef = useRef(false);
+  const manualOverrideActiveRef = useRef(false);
   const peekPressTimerRef = useRef(null);
   const isPeekPressingRef = useRef(false);
   const peekInputRef = useRef(null);
@@ -3136,7 +3138,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     const unsubText = onValue(textRef, (snapshot) => {
       const val = snapshot.val();
       const cleaned = val && String(val).trim() !== '' ? String(val).trim() : '';
-      if (cleaned) {
+      if (cleaned || manualOverrideActiveRef.current) {
         setPeekedWord(cleaned);
         peekedWordRef.current = cleaned;
       }
@@ -3281,10 +3283,13 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
           if (isBaselineCaptureRef.current) {
             isBaselineCaptureRef.current = false;
             lastInjectRef.current = word;
-            setPeekedWord(word);
-            peekedWordRef.current = word;
+            if (!manualOverrideActiveRef.current) {
+              setPeekedWord(word);
+              peekedWordRef.current = word;
+            }
           } else if (word !== lastInjectRef.current) {
             lastInjectRef.current = word;
+            manualOverrideActiveRef.current = false;
             setPeekedWord(word);
             peekedWordRef.current = word;
             set(ref(db, `${roomID}/buttonText`), word);
@@ -3312,6 +3317,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
       .catch(() => {});
 
     const keepRemoteLocked = () => {
+      if (isPeekEditorOpenRef.current) return;
       const activeEl = document.activeElement;
       const isTypingInSettings = activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && activeEl !== hiddenInputRef.current;
       if (!isTypingInSettings) {
@@ -3325,6 +3331,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
 
     const handleKeyDown = (e) => {
       if (e.repeat) return; 
+      if (isPeekEditorOpenRef.current) return;
       const activeEl = document.activeElement;
       const isTypingInSettings = activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && activeEl !== hiddenInputRef.current;
       if (isTypingInSettings) return;
@@ -3347,6 +3354,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     };
 
     const handleKeyUp = (e) => {
+      if (isPeekEditorOpenRef.current) return;
       const activeEl = document.activeElement;
       const isTypingInSettings = activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && activeEl !== hiddenInputRef.current;
       if (isTypingInSettings) return;
@@ -3499,6 +3507,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
       isPeekPressingRef.current = false;
       if (navigator.vibrate) navigator.vibrate(45);
       setCustomText(peekedWordRef.current || '');
+      isPeekEditorOpenRef.current = true;
       setIsPeekEditorOpen(true);
       setTimeout(() => {
         if (peekInputRef.current) {
@@ -3519,6 +3528,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
   };
 
   const closePeekEditor = () => {
+    isPeekEditorOpenRef.current = false;
     setIsPeekEditorOpen(false);
     setTimeout(() => {
       if (hiddenInputRef.current) {
@@ -3529,25 +3539,27 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
 
   const handleSetCustomText = (e) => {
     if (e && e.preventDefault) e.preventDefault();
-    const trimmed = (customText || '').trim();
+    if (e && e.stopPropagation) e.stopPropagation();
+    const rawVal = peekInputRef.current ? peekInputRef.current.value : customText;
+    const trimmed = (rawVal || '').trim();
+    manualOverrideActiveRef.current = true;
     setCustomText(trimmed);
-    set(ref(db, `${roomID}/buttonText`), trimmed);
-    set(ref(db, `${roomID}/promptHoldUp`), Boolean(trimmed));
     setPeekedWord(trimmed);
     peekedWordRef.current = trimmed;
-    lastInjectRef.current = trimmed;
-    isBaselineCaptureRef.current = false;
+    set(ref(db, `${roomID}/buttonText`), trimmed).catch(() => {});
+    set(ref(db, `${roomID}/promptHoldUp`), Boolean(trimmed)).catch(() => {});
     if (navigator.vibrate) navigator.vibrate(35);
     closePeekEditor();
   };
 
-  const handleClearCustomText = () => {
+  const handleClearCustomText = (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    manualOverrideActiveRef.current = true;
     setCustomText('');
     setPeekedWord('');
     peekedWordRef.current = '';
-    lastInjectRef.current = '';
-    set(ref(db, `${roomID}/buttonText`), '');
-    set(ref(db, `${roomID}/promptHoldUp`), false);
+    set(ref(db, `${roomID}/buttonText`), '').catch(() => {});
+    set(ref(db, `${roomID}/promptHoldUp`), false).catch(() => {});
     if (navigator.vibrate) navigator.vibrate(25);
     closePeekEditor();
   };
@@ -4090,6 +4102,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
   const fireInstantRedirect = () => executeSynchronizedRedirect();
 
   const armRemote = (e) => {
+    if (isPeekEditorOpenRef.current) return;
     if (e.target.tagName === 'INPUT' && e.target.type === 'text') return;
     if (hiddenInputRef.current) hiddenInputRef.current.focus({ preventScroll: true });
   };
@@ -4415,14 +4428,16 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
       {isPeekEditorOpen && (
         <div
           onPointerDown={closePeekEditor}
-          className="fixed inset-0 z-[115] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 select-none"
+          onClick={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-[115] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 touch-auto"
         >
           <form
             onSubmit={handleSetCustomText}
             onPointerDown={(e) => e.stopPropagation()}
-            className="bg-zinc-900 border border-zinc-700 rounded-2xl p-5 max-w-sm w-full flex flex-col space-y-4 shadow-2xl text-white"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-zinc-900 border border-zinc-700 rounded-2xl p-5 max-w-sm w-full flex flex-col space-y-4 shadow-2xl text-white touch-auto"
           >
-            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3 select-none">
               <div>
                 <h2 className="text-xs font-black uppercase tracking-[0.22em] text-cyan-400">
                   ✍️ Manual Reveal Word
@@ -4450,10 +4465,10 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
               autoCorrect="off"
               spellCheck="false"
               placeholder="ENTER REVEAL WORD..."
-              className="w-full bg-black border border-cyan-500/60 focus:border-cyan-400 rounded-xl px-4 py-3 text-base font-mono font-black uppercase tracking-[0.18em] text-white outline-none"
+              className="w-full bg-black border border-cyan-500/60 focus:border-cyan-400 rounded-xl px-4 py-3 text-base font-mono font-black uppercase tracking-[0.18em] text-white outline-none select-text touch-auto"
             />
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5 select-none">
               <button
                 type="button"
                 onClick={handleClearCustomText}
