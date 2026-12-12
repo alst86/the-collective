@@ -1727,6 +1727,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
   const [postLockCaption, setPostLockCaption] = useState('');
   const [sfxEnabled, setSfxEnabled] = useState(true);
   const sfxEnabledRef = useRef(true);
+  const [holdUpPromptActive, setHoldUpPromptActive] = useState(false);
   const [uiReady, setUiReady] = useState(false);
 
   const [promptIndex, setPromptIndex] = useState(0);
@@ -2265,6 +2266,11 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       kickerWordRef.current = cleaned;
     });
 
+    const holdUpTextRef = ref(db, `${roomID}/showHoldUpText`);
+    const unsubHoldUpText = onValue(holdUpTextRef, (snapshot) => {
+      setHoldUpPromptActive(Boolean(snapshot.val()));
+    });
+
     const themeRef = ref(db, `${roomID}/revealStyle`);
     const unsubTheme = onValue(themeRef, (snapshot) => {
       const val = snapshot.val();
@@ -2337,6 +2343,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       unsubFeedback();
       unsubCommand();
       unsubText();
+      unsubHoldUpText();
       unsubTheme();
       unsubCaption();
       unsubSfx();
@@ -2366,6 +2373,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       clearPhaseTimeouts();
       stopActiveSynthNodes();
       applyTorch(false);
+      setHoldUpPromptActive(false);
       setThumbFocused(false);
       setEmblemVisible(false);
       setShutterStage('CLOSED_WHITE');
@@ -2375,6 +2383,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       setConvergeActive(false);
       setStagePhase('PULSE');
     } else if (baseCmd === 'PHASE_REVEAL') {
+      setHoldUpPromptActive(false);
       const passedWord = (parts[2] || '').trim();
       const passedTheme = (parts[3] || '').trim();
       runRevealSequence(passedWord, passedTheme);
@@ -2382,6 +2391,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       isRedirectingRef.current = false;
       activeModeRef.current = 'ON';
       setStagePhase('PULSE');
+      setHoldUpPromptActive(true);
       applyTorch(true, 'steady');
     } else if (baseCmd === 'OFF') {
       activeModeRef.current = 'OFF';
@@ -2391,6 +2401,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       isRedirectingRef.current = false;
       activeModeRef.current = 'STRIKE';
       setStagePhase('PULSE');
+      setHoldUpPromptActive(true);
       const scale = Math.max(0.15, (flashIntensityRef.current ?? 100) / 100);
       applyTorch(true, 'lub');
       timerRef.current = setTimeout(() => applyTorch(false), Math.round(140 * scale));
@@ -2398,6 +2409,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       isRedirectingRef.current = false;
       activeModeRef.current = 'STRIKE';
       setStagePhase('PULSE');
+      setHoldUpPromptActive(true);
       const scale = Math.max(0.15, (flashIntensityRef.current ?? 100) / 100);
       applyTorch(true, 'dub');
       timerRef.current = setTimeout(() => applyTorch(false), Math.round(110 * scale));
@@ -2405,6 +2417,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       isRedirectingRef.current = false;
       activeModeRef.current = 'BLINK';
       setStagePhase('PULSE');
+      setHoldUpPromptActive(true);
       const pattern = [100, 150, 100, 650]; 
       let step = 0;
       const playHeartbeat = () => {
@@ -2421,6 +2434,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       isRedirectingRef.current = false;
       activeModeRef.current = 'STROBE';
       setStagePhase('PULSE');
+      setHoldUpPromptActive(true);
       let strobeOn = true;
       const playStrobe = () => {
         if (isRedirectingRef.current) return;
@@ -2780,7 +2794,18 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
               </div>
             </div>
 
-            <div className="absolute bottom-14 left-0 right-0 w-full text-center px-6 pointer-events-none z-20">
+            <div className="absolute bottom-14 left-0 right-0 w-full text-center px-6 pointer-events-none z-20 space-y-2.5">
+              <div
+                className={`transition-all duration-1000 ease-in-out ${
+                  holdUpPromptActive
+                    ? 'opacity-100 translate-y-0'
+                    : 'opacity-0 translate-y-2 pointer-events-none'
+                }`}
+              >
+                <h1 className="text-[26px] sm:text-[28px] font-black uppercase tracking-[0.15em] leading-tight">
+                  Hold up your<br/>phone
+                </h1>
+              </div>
               <p className={`text-[10px] font-bold uppercase tracking-[0.28em] ${isHighContrastFlash ? 'text-zinc-300' : 'text-zinc-400'}`}>
                 Let their memory fill the room
               </p>
@@ -3488,10 +3513,21 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
   const getTargetRedirectUrl = () => formatValidUrl(redirectUrl, DEFAULT_REDIRECT_URL);
   const getTargetFeedbackUrl = () => formatValidUrl(feedbackUrl, DEFAULT_FEEDBACK_URL);
 
+  const latchHoldUpPromptOn = () => {
+    set(ref(db, `${roomID}/showHoldUpText`), true).catch(() => {});
+  };
+
+  const resetHoldUpPrompt = () => {
+    set(ref(db, `${roomID}/showHoldUpText`), false).catch(() => {});
+  };
+
   const fireAudienceCommand = (cmd, isPlayback = false) => {
     if (!isPlayback) recordCue('AUDIENCE', cmd);
     if (isPlayback && (cmd === 'ON' || cmd === 'OFF' || cmd === 'BLINK' || cmd === 'STROBE')) {
       setAudienceMode(cmd);
+    }
+    if (cmd === 'ON' || cmd === 'BLINK' || cmd === 'STROBE' || cmd === 'STRIKE_LUB' || cmd === 'STRIKE_DUB') {
+      latchHoldUpPromptOn();
     }
     
     const nonce = Math.random().toString(36).slice(2, 8);
@@ -3578,6 +3614,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     setAudienceMode('OFF');
     isBaselineCaptureRef.current = true;
     set(ref(db, `${roomID}/promptHoldUp`), true);
+    resetHoldUpPrompt();
     fireAudienceCommand('PHASE_1_RESET');
   };
 
@@ -3664,6 +3701,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
 
   const triggerPhase2Reveal = () => {
     stopLocalSfxPreview();
+    resetHoldUpPrompt();
     const wordToBroadcast = (peekedWordRef.current || customText || 'JAMES').trim();
     setActivePhase('REVEALING');
     setAudienceMode('OFF');
@@ -3727,6 +3765,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
       await Promise.race([
         Promise.all([
           fireAudienceCommand('REDIRECT'),
+          set(ref(db, `${roomID}/showHoldUpText`), false).catch(() => {}),
           remove(ref(db, `${roomID}/connectedSpectators`)).catch(() => {})
         ]),
         new Promise((resolve) => setTimeout(resolve, 1000))
@@ -3824,6 +3863,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     if (!isPlayback) recordCue('LOCAL', 'ON');
     clearTimeout(localTimerRef.current);
     setLocalMode('ON');
+    latchHoldUpPromptOn();
     applyLocalTorch(true, true);
   };
 
@@ -3840,6 +3880,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     if (!isPlayback) recordCue('LOCAL', 'BLINK');
     clearTimeout(localTimerRef.current);
     setLocalMode('BLINK');
+    latchHoldUpPromptOn();
     localStepRef.current = 0;
     const pattern = [100, 150, 100, 650]; 
     const playLocalHeartbeat = () => {
@@ -3856,6 +3897,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     if (!isPlayback) recordCue('LOCAL', 'STROBE');
     clearTimeout(localTimerRef.current);
     setLocalMode('STROBE');
+    latchHoldUpPromptOn();
     const playLocalStrobe = () => {
       const isOn = Math.random() > 0.5;
       applyLocalTorch(isOn);
