@@ -2899,6 +2899,10 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
   const lastInjectRef = useRef('');
   const isBaselineCaptureRef = useRef(true);
   const [holdUpPromptSent, setHoldUpPromptSent] = useState(false);
+  const [isPeekEditorOpen, setIsPeekEditorOpen] = useState(false);
+  const peekPressTimerRef = useRef(null);
+  const isPeekPressingRef = useRef(false);
+  const peekInputRef = useRef(null);
   const [connectedCount, setConnectedCount] = useState(0);
   const connectedCountRef = useRef(0);
   const sessionUniqueIdsRef = useRef(new Set());
@@ -3485,13 +3489,58 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     setIsCuesTouchLocked(nextLockedState);
   };
 
-  const handleSetCustomText = () => {
-    set(ref(db, `${roomID}/buttonText`), customText);
-    set(ref(db, `${roomID}/promptHoldUp`), Boolean(customText && customText.trim() !== ''));
-    setPeekedWord(customText);
-    peekedWordRef.current = customText;
-    lastInjectRef.current = customText;
+  const handlePeekBoxDown = (e) => {
+    e.stopPropagation();
+    if (isPeekPressingRef.current) return;
+    isPeekPressingRef.current = true;
+    clearTimeout(peekPressTimerRef.current);
+    peekPressTimerRef.current = setTimeout(() => {
+      peekPressTimerRef.current = null;
+      isPeekPressingRef.current = false;
+      if (navigator.vibrate) navigator.vibrate(45);
+      setCustomText(peekedWordRef.current || '');
+      setIsPeekEditorOpen(true);
+      setTimeout(() => {
+        if (peekInputRef.current) {
+          peekInputRef.current.focus();
+          peekInputRef.current.select();
+        }
+      }, 60);
+    }, 550);
   };
+
+  const handlePeekBoxUp = (e) => {
+    if (e) e.stopPropagation();
+    isPeekPressingRef.current = false;
+    if (peekPressTimerRef.current) {
+      clearTimeout(peekPressTimerRef.current);
+      peekPressTimerRef.current = null;
+    }
+  };
+
+  const closePeekEditor = () => {
+    setIsPeekEditorOpen(false);
+    setTimeout(() => {
+      if (hiddenInputRef.current) {
+        hiddenInputRef.current.focus({ preventScroll: true });
+      }
+    }, 50);
+  };
+
+  const handleSetCustomText = (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    const trimmed = (customText || '').trim();
+    setCustomText(trimmed);
+    set(ref(db, `${roomID}/buttonText`), trimmed);
+    set(ref(db, `${roomID}/promptHoldUp`), Boolean(trimmed));
+    setPeekedWord(trimmed);
+    peekedWordRef.current = trimmed;
+    lastInjectRef.current = trimmed;
+    isBaselineCaptureRef.current = false;
+    if (navigator.vibrate) navigator.vibrate(35);
+    closePeekEditor();
+  };
+
   const handleClearCustomText = () => {
     setCustomText('');
     setPeekedWord('');
@@ -3499,6 +3548,8 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
     lastInjectRef.current = '';
     set(ref(db, `${roomID}/buttonText`), '');
     set(ref(db, `${roomID}/promptHoldUp`), false);
+    if (navigator.vibrate) navigator.vibrate(25);
+    closePeekEditor();
   };
 
   const recordCue = (target, cmd) => {
@@ -4361,6 +4412,66 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
         </div>
       )}
 
+      {isPeekEditorOpen && (
+        <div
+          onPointerDown={closePeekEditor}
+          className="fixed inset-0 z-[115] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 select-none"
+        >
+          <form
+            onSubmit={handleSetCustomText}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="bg-zinc-900 border border-zinc-700 rounded-2xl p-5 max-w-sm w-full flex flex-col space-y-4 shadow-2xl text-white"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div>
+                <h2 className="text-xs font-black uppercase tracking-[0.22em] text-cyan-400">
+                  ✍️ Manual Reveal Word
+                </h2>
+                <p className="text-[10px] font-mono text-zinc-400 mt-0.5">
+                  Overrides Live API Peek until next new poll
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closePeekEditor}
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-[10px] font-bold tracking-widest uppercase text-zinc-400"
+              >
+                ✕
+              </button>
+            </div>
+
+            <input
+              ref={peekInputRef}
+              type="text"
+              value={customText}
+              onChange={(e) => setCustomText(e.target.value)}
+              autoCapitalize="characters"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck="false"
+              placeholder="ENTER REVEAL WORD..."
+              className="w-full bg-black border border-cyan-500/60 focus:border-cyan-400 rounded-xl px-4 py-3 text-base font-mono font-black uppercase tracking-[0.18em] text-white outline-none"
+            />
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleClearCustomText}
+                className="py-2.5 px-3 rounded-xl bg-zinc-950 border border-zinc-800 text-[10px] font-bold uppercase tracking-widest text-zinc-400 active:bg-zinc-800"
+              >
+                CLEAR
+              </button>
+              <button
+                type="submit"
+                className="py-2.5 px-3 rounded-xl bg-cyan-600 border border-cyan-400 text-[10px] font-black uppercase tracking-widest text-white shadow-[0_0_15px_rgba(0,240,255,0.4)] active:bg-cyan-500"
+              >
+                ✓ SET WORD
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {masterMonitorPhase !== 'NONE' && (
         <div 
           onTouchStart={(e) => {
@@ -4746,9 +4857,17 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
           </button>
         </div>
 
-        {/* 3. FULL-WIDTH LIVE API PEEK + REVEAL TRIGGER */}
+        {/* 3. FULL-WIDTH LIVE API PEEK (HOLD TO EDIT) + REVEAL TRIGGER */}
         <div className="w-full bg-zinc-900/40 border border-zinc-800 rounded-xl p-2.5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center space-x-2.5 min-w-0 flex-1 bg-black/60 border border-zinc-800/90 px-3 py-2 rounded-lg">
+          <button
+            type="button"
+            onPointerDown={handlePeekBoxDown}
+            onPointerUp={handlePeekBoxUp}
+            onPointerLeave={handlePeekBoxUp}
+            onPointerCancel={handlePeekBoxUp}
+            onContextMenu={(e) => e.preventDefault()}
+            className="flex items-center space-x-2.5 min-w-0 flex-1 bg-black/60 border border-zinc-800/90 active:border-cyan-500/70 px-3 py-2 rounded-lg text-left transition-colors select-none"
+          >
             <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${
               holdUpPromptSent
                 ? 'bg-green-500 animate-pulse shadow-[0_0_10px_#22c55e]'
@@ -4758,7 +4877,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
             }`} />
             <div className="flex flex-col min-w-0 flex-1">
               <span className="text-[8px] font-bold uppercase tracking-[0.2em] text-zinc-500 truncate">
-                {holdUpPromptSent ? 'Live API Peek • New Peek Ready' : 'Live API Peek • Waiting New Poll'}
+                {holdUpPromptSent ? 'Live API Peek • Hold to Edit' : 'Live API Peek • Hold to Type'}
               </span>
               <span className={`text-sm font-mono font-black tracking-widest uppercase truncate ${
                 holdUpPromptSent ? 'text-green-400' : peekedWord ? 'text-zinc-300' : 'text-zinc-600'
@@ -4766,7 +4885,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
                 {peekedWord || 'WAITING FOR PEEK...'}
               </span>
             </div>
-          </div>
+          </button>
 
           <button
             type="button"
