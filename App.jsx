@@ -3,8 +3,9 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 // ==========================================
 // FIREBASE SETUP
 // ==========================================
-import { db } from './firebase'; 
+import { db, auth } from './firebase'; 
 import { ref, onValue, set, get, onDisconnect, remove } from 'firebase/database';
+import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 
 const DEFAULT_REDIRECT_URL = 'https://instagram.com/andrewleemagic';
 const DEFAULT_FEEDBACK_URL = 'https://andrewleemagic.com/feedback';
@@ -238,87 +239,141 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
     activeNodesRef.current = [];
   };
 
-  const createNoiseBuffer = (ctx, durationSec = 1.2) => {
+  // Smooth Pink-Weighted Noise Buffer (silky cinema air instead of harsh white-noise static)
+  const createPinkNoiseBuffer = (ctx, durationSec = 1.5) => {
     const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
     for (let i = 0; i < length; i++) {
-      data[i] = Math.random() * 2 - 1;
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+      data[i] = Math.max(-1, Math.min(1, pink));
     }
     return buffer;
   };
 
-  // Helper: Crisp Glassy Digital Telemetry Tick (Option 1)
-  const triggerDigitalTick = (ctx, startTime, freq = 1480, peak = 0.14, dur = 0.032) => {
+  // Helper: Crisp Tactile UI Text-Ticker Click (matches modern motion-graphics text counter SFX)
+  // Uses an ultra-short filtered noise burst + subtle damped micro-body click (no arcade beeps!)
+  const triggerTextTickerClick = (ctx, startTime, {
+    toneHz = 2800,
+    noiseHz = 4200,
+    peak = 0.22,
+    dur = 0.014,
+    isAccent = false
+  } = {}) => {
     try {
+      // 1. Ultra-dry papery/digital micro-transient (filtered noise snap)
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = createPinkNoiseBuffer(ctx, 0.045);
+      const bp = ctx.createBiquadFilter();
+      const nGain = ctx.createGain();
+
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(noiseHz, startTime);
+      bp.Q.setValueAtTime(isAccent ? 2.4 : 3.2, startTime);
+
+      nGain.gain.setValueAtTime(0.0001, startTime);
+      nGain.gain.linearRampToValueAtTime(peak * (isAccent ? 1.45 : 1.0), startTime + 0.0015);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
+
+      noiseSrc.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(ctx.destination);
+      noiseSrc.start(startTime);
+      noiseSrc.stop(startTime + dur + 0.01);
+
+      // 2. Subtle damped tactile body click (gives crisp "pop/tick" definition without sounding like a beep)
       const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
+      const oGain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(toneHz, startTime);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(180, toneHz * 0.38), startTime + dur * 0.9);
 
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, startTime);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.72, startTime + dur);
+      oGain.gain.setValueAtTime(0.0001, startTime);
+      oGain.gain.linearRampToValueAtTime(peak * (isAccent ? 0.55 : 0.34), startTime + 0.0012);
+      oGain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur * 0.95);
 
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(freq * 1.15, startTime);
-      filter.Q.setValueAtTime(3.2, startTime);
-
-      gain.gain.setValueAtTime(0.0001, startTime);
-      gain.gain.linearRampToValueAtTime(peak, startTime + 0.003);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
+      osc.connect(oGain);
+      oGain.connect(ctx.destination);
       osc.start(startTime);
       osc.stop(startTime + dur + 0.01);
-      activeNodesRef.current.push({ osc, gain });
+
+      activeNodesRef.current.push(
+        { src: noiseSrc, gain: nGain },
+        { osc, gain: oGain }
+      );
     } catch (e) {}
   };
 
-  // Helper: Metallic Vault Tumbler Click (Option 2 — Pandora's Box)
+  // Helper: Silky Cinema Air Whoosh / Swish (used for transitions and text lock-in air)
+  const triggerAirWhoosh = (ctx, startTime, {
+    duration = 0.42,
+    startFreq = 350,
+    endFreq = 2600,
+    peak = 0.28,
+    q = 1.6
+  } = {}) => {
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = createPinkNoiseBuffer(ctx, duration + 0.08);
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(startFreq, startTime);
+      filter.frequency.exponentialRampToValueAtTime(endFreq, startTime + duration * 0.72);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(240, endFreq * 0.45), startTime + duration);
+      filter.Q.setValueAtTime(q, startTime);
+
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(peak, startTime + duration * 0.42);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(startTime);
+      src.stop(startTime + duration + 0.03);
+      activeNodesRef.current.push({ src, gain });
+    } catch (e) {}
+  };
+
+  // Helper: Metallic Vault Tumbler Click (Stage 1 Option 2 — Pandora's Box)
   const triggerVaultTumbler = (ctx, startTime, pitch = 1.0, intensity = 1.0) => {
     try {
       const oscBody = ctx.createOscillator();
       const gainBody = ctx.createGain();
       oscBody.type = 'triangle';
-      oscBody.frequency.setValueAtTime(220 * pitch, startTime);
-      oscBody.frequency.exponentialRampToValueAtTime(62 * pitch, startTime + 0.09);
+      oscBody.frequency.setValueAtTime(210 * pitch, startTime);
+      oscBody.frequency.exponentialRampToValueAtTime(58 * pitch, startTime + 0.085);
 
       gainBody.gain.setValueAtTime(0.0001, startTime);
-      gainBody.gain.linearRampToValueAtTime(0.45 * intensity, startTime + 0.004);
-      gainBody.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.1);
+      gainBody.gain.linearRampToValueAtTime(0.38 * intensity, startTime + 0.004);
+      gainBody.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.095);
 
       oscBody.connect(gainBody);
       gainBody.connect(ctx.destination);
       oscBody.start(startTime);
-      oscBody.stop(startTime + 0.12);
-
-      const oscPing = ctx.createOscillator();
-      const gainPing = ctx.createGain();
-      oscPing.type = 'sine';
-      oscPing.frequency.setValueAtTime(1620 * pitch, startTime);
-      oscPing.frequency.exponentialRampToValueAtTime(1380 * pitch, startTime + 0.14);
-
-      gainPing.gain.setValueAtTime(0.0001, startTime);
-      gainPing.gain.linearRampToValueAtTime(0.16 * intensity, startTime + 0.003);
-      gainPing.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.16);
-
-      oscPing.connect(gainPing);
-      gainPing.connect(ctx.destination);
-      oscPing.start(startTime);
-      oscPing.stop(startTime + 0.18);
+      oscBody.stop(startTime + 0.11);
 
       const noiseSrc = ctx.createBufferSource();
-      noiseSrc.buffer = createNoiseBuffer(ctx, 0.06);
+      noiseSrc.buffer = createPinkNoiseBuffer(ctx, 0.06);
       const bp = ctx.createBiquadFilter();
       const gainNoise = ctx.createGain();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(2400 * pitch, startTime);
-      bp.Q.setValueAtTime(5.0, startTime);
+      bp.frequency.setValueAtTime(2600 * pitch, startTime);
+      bp.Q.setValueAtTime(3.6, startTime);
 
       gainNoise.gain.setValueAtTime(0.0001, startTime);
-      gainNoise.gain.linearRampToValueAtTime(0.22 * intensity, startTime + 0.003);
+      gainNoise.gain.linearRampToValueAtTime(0.24 * intensity, startTime + 0.003);
       gainNoise.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.045);
 
       noiseSrc.connect(bp);
@@ -329,7 +384,6 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
 
       activeNodesRef.current.push(
         { osc: oscBody, gain: gainBody },
-        { osc: oscPing, gain: gainPing },
         { src: noiseSrc, gain: gainNoise }
       );
     } catch (e) {}
@@ -347,19 +401,20 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
       const isPandora = themeId === 'APERTURE_VORTEX';
 
       if (isPandora) {
-        const relicFreqs = [65.41, 98.0, 155.56, 211.0];
+        // Warm low relic hum + heavy mechanical iris alignment clicks
+        const relicFreqs = [65.41, 98.0, 155.56];
         const relicFilter = ctx.createBiquadFilter();
         const relicGain = ctx.createGain();
 
         relicFilter.type = 'lowpass';
         relicFilter.frequency.setValueAtTime(140, now);
-        relicFilter.frequency.linearRampToValueAtTime(340, now + 2.2);
-        relicFilter.frequency.exponentialRampToValueAtTime(920, now + 3.5);
-        relicFilter.Q.setValueAtTime(3.2, now);
+        relicFilter.frequency.linearRampToValueAtTime(310, now + 2.4);
+        relicFilter.frequency.exponentialRampToValueAtTime(720, now + 3.6);
+        relicFilter.Q.setValueAtTime(2.4, now);
 
         relicGain.gain.setValueAtTime(0.0001, now);
-        relicGain.gain.linearRampToValueAtTime(0.28, now + 0.6);
-        relicGain.gain.setValueAtTime(0.32, now + 3.6);
+        relicGain.gain.linearRampToValueAtTime(0.26, now + 0.6);
+        relicGain.gain.setValueAtTime(0.28, now + 3.6);
         relicGain.gain.exponentialRampToValueAtTime(0.0001, now + 4.35);
 
         relicFilter.connect(relicGain);
@@ -368,10 +423,9 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
         relicFreqs.forEach((f, i) => {
           const osc = ctx.createOscillator();
           const vGain = ctx.createGain();
-          osc.type = i < 2 ? 'triangle' : 'sine';
+          osc.type = i === 0 ? 'sine' : 'triangle';
           osc.frequency.setValueAtTime(f, now);
-          osc.frequency.linearRampToValueAtTime(f * 1.008, now + 4.3);
-          vGain.gain.setValueAtTime(i === 0 ? 0.55 : i === 1 ? 0.35 : 0.18, now);
+          vGain.gain.setValueAtTime(i === 0 ? 0.58 : i === 1 ? 0.30 : 0.14, now);
           osc.connect(vGain);
           vGain.connect(relicFilter);
           osc.start(now);
@@ -380,22 +434,22 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
         });
 
         [
-          { t: 0.45, p: 0.85, i: 0.75 },
-          { t: 1.15, p: 0.96, i: 0.85 },
-          { t: 1.90, p: 1.08, i: 1.0 },
-          { t: 2.52, p: 1.22, i: 1.05 },
-          { t: 2.86, p: 1.38, i: 1.1 }
+          { t: 0.45, p: 0.85, i: 0.72 },
+          { t: 1.15, p: 0.96, i: 0.82 },
+          { t: 1.90, p: 1.08, i: 0.95 },
+          { t: 2.52, p: 1.22, i: 1.0 },
+          { t: 2.86, p: 1.38, i: 1.05 }
         ].forEach(({ t, p, i }) => triggerVaultTumbler(ctx, now + t, p, i));
       } else {
+        // Warm steady sub-bass bed + soft glassy sonar ripples + subtle awakening tactile ticks
         const oscSub = ctx.createOscillator();
         const gainSub = ctx.createGain();
         oscSub.type = 'sine';
-        oscSub.frequency.setValueAtTime(65.4, now);
-        oscSub.frequency.linearRampToValueAtTime(73.4, now + 4.3);
+        oscSub.frequency.setValueAtTime(60.0, now);
 
         gainSub.gain.setValueAtTime(0.0001, now);
-        gainSub.gain.linearRampToValueAtTime(0.28, now + 0.5);
-        gainSub.gain.setValueAtTime(0.26, now + 3.7);
+        gainSub.gain.linearRampToValueAtTime(0.26, now + 0.55);
+        gainSub.gain.setValueAtTime(0.24, now + 3.7);
         gainSub.gain.exponentialRampToValueAtTime(0.0001, now + 4.35);
 
         oscSub.connect(gainSub);
@@ -409,31 +463,34 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
           const oscPing = ctx.createOscillator();
           const gainPing = ctx.createGain();
           oscPing.type = 'sine';
-          const base = 528 + idx * 66;
+          const base = 528 + idx * 55;
           oscPing.frequency.setValueAtTime(base, t);
-          oscPing.frequency.exponentialRampToValueAtTime(base * 1.02, t + 0.65);
 
           gainPing.gain.setValueAtTime(0.0001, t);
-          gainPing.gain.linearRampToValueAtTime(0.16 + idx * 0.025, t + 0.012);
-          gainPing.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
+          gainPing.gain.linearRampToValueAtTime(0.11 + idx * 0.015, t + 0.015);
+          gainPing.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
 
           oscPing.connect(gainPing);
           gainPing.connect(ctx.destination);
           oscPing.start(t);
-          oscPing.stop(t + 0.75);
+          oscPing.stop(t + 0.7);
           activeNodesRef.current.push({ osc: oscPing, gain: gainPing });
         });
 
-        const scaleHz = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0, 2093.0];
-        for (let i = 0; i < 16; i++) {
-          const t = now + 1.85 + i * 0.145;
-          triggerDigitalTick(ctx, t, scaleHz[i % scaleHz.length], 0.045 + (i / 16) * 0.06, 0.028);
+        for (let i = 0; i < 12; i++) {
+          const t = now + 2.0 + i * 0.17;
+          triggerTextTickerClick(ctx, t, {
+            toneHz: 2100 + (i % 4) * 320,
+            noiseHz: 3400 + (i % 3) * 600,
+            peak: 0.07 + (i / 12) * 0.08,
+            dur: 0.012
+          });
         }
       }
     } catch (e) {}
   };
 
-  // 3.1s TRANSITION ACCENT (Iris Unseal vs. Portal Dive)
+  // 3.1s TRANSITION ACCENT (Silky Air Whoosh + Iris Unseal)
   const playApertureCyberSweep = (themeId = 'RIPPLE_WAVE') => {
     if (!canPlay()) return;
     try {
@@ -443,74 +500,28 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
       const isPandora = themeId === 'APERTURE_VORTEX';
 
       if (isPandora) {
-        triggerVaultTumbler(ctx, now, 1.55, 1.25);
-
-        const noiseSrc = ctx.createBufferSource();
-        noiseSrc.buffer = createNoiseBuffer(ctx, 1.15);
-        const airFilter = ctx.createBiquadFilter();
-        const airGain = ctx.createGain();
-
-        airFilter.type = 'bandpass';
-        airFilter.frequency.setValueAtTime(2800, now + 0.03);
-        airFilter.frequency.exponentialRampToValueAtTime(420, now + 1.05);
-        airFilter.Q.setValueAtTime(2.6, now);
-
-        airGain.gain.setValueAtTime(0.0001, now);
-        airGain.gain.linearRampToValueAtTime(0.32, now + 0.07);
-        airGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.08);
-
-        noiseSrc.connect(airFilter);
-        airFilter.connect(airGain);
-        airGain.connect(ctx.destination);
-        noiseSrc.start(now);
-        noiseSrc.stop(now + 1.12);
-
-        [392.0, 587.33, 932.33].forEach((freq) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq * 0.96, now + 0.05);
-          osc.frequency.exponentialRampToValueAtTime(freq, now + 0.9);
-          gain.gain.setValueAtTime(0.0001, now + 0.05);
-          gain.gain.linearRampToValueAtTime(0.11, now + 0.25);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.1);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + 0.05);
-          osc.stop(now + 1.15);
-          activeNodesRef.current.push({ osc, gain });
+        triggerVaultTumbler(ctx, now, 1.5, 1.15);
+        triggerAirWhoosh(ctx, now + 0.03, {
+          duration: 0.95,
+          startFreq: 2400,
+          endFreq: 480,
+          peak: 0.34,
+          q: 1.8
         });
-
-        activeNodesRef.current.push({ src: noiseSrc, gain: airGain });
       } else {
-        const oscSweep = ctx.createOscillator();
-        const filterSweep = ctx.createBiquadFilter();
-        const gainSweep = ctx.createGain();
-
-        oscSweep.type = 'triangle';
-        oscSweep.frequency.setValueAtTime(260, now);
-        oscSweep.frequency.exponentialRampToValueAtTime(1180, now + 0.65);
-
-        filterSweep.type = 'bandpass';
-        filterSweep.frequency.setValueAtTime(520, now);
-        filterSweep.frequency.exponentialRampToValueAtTime(2600, now + 0.65);
-        filterSweep.Q.setValueAtTime(4.0, now);
-
-        gainSweep.gain.setValueAtTime(0.0001, now);
-        gainSweep.gain.linearRampToValueAtTime(0.24, now + 0.08);
-        gainSweep.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
-
-        oscSweep.connect(filterSweep);
-        filterSweep.connect(gainSweep);
-        gainSweep.connect(ctx.destination);
-        oscSweep.start(now);
-        oscSweep.stop(now + 0.76);
-        activeNodesRef.current.push({ osc: oscSweep, gain: gainSweep });
+        triggerAirWhoosh(ctx, now, {
+          duration: 0.68,
+          startFreq: 420,
+          endFreq: 2800,
+          peak: 0.28,
+          q: 1.7
+        });
       }
     } catch (e) {}
   };
 
-  // STAGE 2 (4.4s - 9.0s)
+  // STAGE 2 (4.4s - 9.0s): CINEMATIC AIR SWELL + TACTILE TICK-FLUTTER RISER
+  // Clean motion-graphics tension build — zero cheesy sirens or arcade notes!
   const playRevealTensionRiser = (themeId = 'RIPPLE_WAVE') => {
     if (!canPlay()) return;
     try {
@@ -522,155 +533,110 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
       const duration = 4.55;
       const isPandora = themeId === 'APERTURE_VORTEX';
 
-      if (isPandora) {
-        const choirFilter1 = ctx.createBiquadFilter();
-        const choirFilter2 = ctx.createBiquadFilter();
-        const choirGain = ctx.createGain();
+      // 1. Deep, steady cinematic sub-bass swell (builds chest tension cleanly with NO pitch siren)
+      const oscSub = ctx.createOscillator();
+      const gainSub = ctx.createGain();
+      oscSub.type = 'sine';
+      oscSub.frequency.setValueAtTime(isPandora ? 49.0 : 55.0, now);
 
-        choirFilter1.type = 'bandpass';
-        choirFilter1.frequency.setValueAtTime(360, now);
-        choirFilter1.frequency.exponentialRampToValueAtTime(1450, now + duration);
-        choirFilter1.Q.setValueAtTime(3.2, now);
+      gainSub.gain.setValueAtTime(0.0001, now);
+      gainSub.gain.linearRampToValueAtTime(0.16, now + 0.7);
+      gainSub.gain.exponentialRampToValueAtTime(0.55, now + duration - 0.14);
+      gainSub.gain.linearRampToValueAtTime(0.0001, now + duration);
 
-        choirFilter2.type = 'bandpass';
-        choirFilter2.frequency.setValueAtTime(880, now);
-        choirFilter2.frequency.exponentialRampToValueAtTime(2650, now + duration);
-        choirFilter2.Q.setValueAtTime(3.6, now);
+      oscSub.connect(gainSub);
+      gainSub.connect(ctx.destination);
+      oscSub.start(now);
+      oscSub.stop(now + duration + 0.05);
+      activeNodesRef.current.push({ osc: oscSub, gain: gainSub });
 
-        choirGain.gain.setValueAtTime(0.0001, now);
-        choirGain.gain.linearRampToValueAtTime(0.24, now + 0.7);
-        choirGain.gain.exponentialRampToValueAtTime(0.56, now + duration - 0.12);
-        choirGain.gain.linearRampToValueAtTime(0.0001, now + duration);
+      // 2. Silky Cinema Pink-Noise Air Swell (smoothly opens filter into the climax breath)
+      const airSrc = ctx.createBufferSource();
+      airSrc.buffer = createPinkNoiseBuffer(ctx, duration + 0.1);
+      const airFilter = ctx.createBiquadFilter();
+      const airGain = ctx.createGain();
 
-        choirFilter1.connect(choirGain);
-        choirFilter2.connect(choirGain);
-        choirGain.connect(ctx.destination);
+      airFilter.type = 'bandpass';
+      airFilter.frequency.setValueAtTime(isPandora ? 220 : 280, now);
+      airFilter.frequency.exponentialRampToValueAtTime(isPandora ? 1850 : 2600, now + duration - 0.08);
+      airFilter.Q.setValueAtTime(isPandora ? 1.5 : 1.3, now);
 
-        [130.81, 196.0, 293.66, 311.13, 466.16].forEach((freq, idx) => {
-          const osc = ctx.createOscillator();
-          const vGain = ctx.createGain();
-          osc.type = idx % 2 === 0 ? 'triangle' : 'sawtooth';
-          osc.frequency.setValueAtTime(freq, now);
-          osc.frequency.exponentialRampToValueAtTime(freq * 1.12, now + duration);
-          vGain.gain.setValueAtTime(idx % 2 === 0 ? 0.24 : 0.11, now);
-          osc.connect(vGain);
-          vGain.connect(choirFilter1);
-          vGain.connect(choirFilter2);
-          osc.start(now);
-          osc.stop(now + duration + 0.06);
-          activeNodesRef.current.push({ osc, gain: choirGain });
-        });
+      airGain.gain.setValueAtTime(0.0001, now);
+      airGain.gain.linearRampToValueAtTime(0.12, now + 0.8);
+      airGain.gain.exponentialRampToValueAtTime(0.58, now + duration - 0.10);
+      airGain.gain.linearRampToValueAtTime(0.0001, now + duration);
 
-        let tCursor = 0.08;
-        let step = 0.34;
-        let idx = 0;
-        while (tCursor < duration - 0.12) {
-          const progress = tCursor / duration;
-          triggerVaultTumbler(ctx, now + tCursor, 0.9 + progress * 0.95, 0.35 + progress * 0.5);
-          step = Math.max(0.075, step * 0.91);
-          tCursor += step;
-          idx += 1;
-          if (idx > 48) break;
+      airSrc.connect(airFilter);
+      airFilter.connect(airGain);
+      airGain.connect(ctx.destination);
+      airSrc.start(now);
+      airSrc.stop(now + duration + 0.05);
+      activeNodesRef.current.push({ src: airSrc, gain: airGain });
+
+      // 3. Tactile Accelerating Motion-Graphics Micro-Ticks (dry mechanical/UI texture)
+      let tCursor = 0.12;
+      let step = isPandora ? 0.28 : 0.21;
+      let n = 0;
+      while (tCursor < duration - 0.12) {
+        const progress = tCursor / duration;
+        if (isPandora) {
+          triggerTextTickerClick(ctx, now + tCursor, {
+            toneHz: 1150 + progress * 950 + (n % 3) * 140,
+            noiseHz: 1900 + progress * 1800,
+            peak: 0.11 + progress * 0.20,
+            dur: 0.015,
+            isAccent: n % 4 === 0
+          });
+          step = Math.max(0.072, step * 0.925);
+        } else {
+          triggerTextTickerClick(ctx, now + tCursor, {
+            toneHz: 1900 + progress * 1400 + (n % 4) * 180,
+            noiseHz: 3200 + progress * 2400,
+            peak: 0.08 + progress * 0.18,
+            dur: 0.011,
+            isAccent: n % 5 === 0
+          });
+          step = Math.max(0.056, step * 0.945);
         }
-      } else {
-        const oscCarrier = ctx.createOscillator();
-        const oscHarmonic = ctx.createOscillator();
-        const filterCarrier = ctx.createBiquadFilter();
-        const gainCarrier = ctx.createGain();
-
-        oscCarrier.type = 'sine';
-        oscCarrier.frequency.setValueAtTime(110, now);
-        oscCarrier.frequency.exponentialRampToValueAtTime(330, now + duration);
-
-        oscHarmonic.type = 'triangle';
-        oscHarmonic.frequency.setValueAtTime(220, now);
-        oscHarmonic.frequency.exponentialRampToValueAtTime(660, now + duration);
-
-        filterCarrier.type = 'lowpass';
-        filterCarrier.frequency.setValueAtTime(340, now);
-        filterCarrier.frequency.exponentialRampToValueAtTime(2800, now + duration);
-
-        gainCarrier.gain.setValueAtTime(0.0001, now);
-        gainCarrier.gain.linearRampToValueAtTime(0.18, now + 0.5);
-        gainCarrier.gain.exponentialRampToValueAtTime(0.38, now + duration - 0.12);
-        gainCarrier.gain.linearRampToValueAtTime(0.0001, now + duration);
-
-        oscCarrier.connect(filterCarrier);
-        oscHarmonic.connect(filterCarrier);
-        filterCarrier.connect(gainCarrier);
-        gainCarrier.connect(ctx.destination);
-
-        oscCarrier.start(now);
-        oscHarmonic.start(now);
-        oscCarrier.stop(now + duration + 0.05);
-        oscHarmonic.stop(now + duration + 0.05);
-        activeNodesRef.current.push(
-          { osc: oscCarrier, gain: gainCarrier },
-          { osc: oscHarmonic, gain: gainCarrier }
-        );
-
-        const codeScale = [880, 1046.5, 1174.66, 1318.51, 1567.98, 1760, 2093, 2349.32, 2637.02];
-        let tCursor = 0.06;
-        let step = 0.15;
-        let n = 0;
-        while (tCursor < duration - 0.08) {
-          const progress = tCursor / duration;
-          const noteFreq = codeScale[(n * 5 + 3) % codeScale.length] * (1 + progress * 0.25);
-          triggerDigitalTick(ctx, now + tCursor, noteFreq, 0.055 + progress * 0.14, 0.026);
-          step = Math.max(0.048, step * 0.965);
-          tCursor += step;
-          n += 1;
-          if (n > 68) break;
-        }
+        tCursor += step;
+        n += 1;
+        if (n > 58) break;
       }
     } catch (e) {}
   };
 
-  // 9.0s: Vacuum Power-Down before the 600ms dramatic silence
+  // 9.0s: Tight Reverse-Air Suction Cut into 600ms Dead Silence (NO laser power-down!)
   const playVacuumPowerDown = (themeId = 'RIPPLE_WAVE') => {
     if (!canPlay()) return;
     try {
       const ctx = getContext();
       if (!ctx) return;
       const now = ctx.currentTime;
-      const isPandora = themeId === 'APERTURE_VORTEX';
 
-      const oscDown = ctx.createOscillator();
-      const gainDown = ctx.createGain();
-      oscDown.type = 'sine';
-      oscDown.frequency.setValueAtTime(isPandora ? 420 : 620, now);
-      oscDown.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+      const src = ctx.createBufferSource();
+      src.buffer = createPinkNoiseBuffer(ctx, 0.24);
+      const bp = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
 
-      gainDown.gain.setValueAtTime(0.32, now);
-      gainDown.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1900, now);
+      bp.frequency.exponentialRampToValueAtTime(260, now + 0.18);
+      bp.Q.setValueAtTime(1.5, now);
 
-      oscDown.connect(gainDown);
-      gainDown.connect(ctx.destination);
-      oscDown.start(now);
-      oscDown.stop(now + 0.28);
-      activeNodesRef.current.push({ osc: oscDown, gain: gainDown });
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
 
-      if (isPandora) {
-        const noiseSrc = ctx.createBufferSource();
-        noiseSrc.buffer = createNoiseBuffer(ctx, 0.26);
-        const bp = ctx.createBiquadFilter();
-        const nGain = ctx.createGain();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(1600, now);
-        bp.frequency.exponentialRampToValueAtTime(220, now + 0.22);
-        nGain.gain.setValueAtTime(0.24, now);
-        nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
-        noiseSrc.connect(bp);
-        bp.connect(nGain);
-        nGain.connect(ctx.destination);
-        noiseSrc.start(now);
-        noiseSrc.stop(now + 0.25);
-        activeNodesRef.current.push({ src: noiseSrc, gain: nGain });
-      }
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.21);
+      activeNodesRef.current.push({ src, gain });
     } catch (e) {}
   };
 
-  // STAGE 3 (9.6s - 10.9s+): SYNCHRONIZED SCRAMBLE LOCK-IN + THEME FINALE CHORD
+  // STAGE 3 (9.6s - 10.9s+): PREMIUM TEXT-COUNTER SCRAMBLE + CRISP CINEMA LOCK-IN POP
+  // Designed to match the crisp, tactile modern text-reveal SFX reference
   const playRevealConvergenceImpact = (themeId = 'RIPPLE_WAVE', nonSpaceCount = 6, withHaptics = true) => {
     if (!canPlay()) return;
     try {
@@ -682,97 +648,103 @@ function createRevealSynth({ getContext, activeNodesRef, isAllowed }) {
       const isPandora = themeId === 'APERTURE_VORTEX';
       const safeCount = Math.max(1, Math.min(20, Number(nonSpaceCount || 6)));
 
-      for (let i = 0; i < 22; i++) {
-        const t = now + i * 0.048;
-        const f = isPandora
-          ? 920 + ((i * 197) % 900)
-          : 1200 + ((i * 251) % 1300);
-        triggerDigitalTick(ctx, t, f, 0.045, 0.02);
+      // 1. Sleek silky air swish as the text materializes (0.00s - 0.34s)
+      triggerAirWhoosh(ctx, now, {
+        duration: 0.34,
+        startFreq: 700,
+        endFreq: 3800,
+        peak: 0.26,
+        q: 1.5
+      });
+
+      // 2. Rapid tactile text-counter flutter clicks during scramble (0.02s - 1.08s)
+      for (let i = 0; i < 23; i++) {
+        const t = now + 0.02 + i * 0.046;
+        const progress = i / 23;
+        triggerTextTickerClick(ctx, t, {
+          toneHz: (isPandora ? 1850 : 2350) + ((i * 211) % 900) + progress * 450,
+          noiseHz: (isPandora ? 3100 : 4200) + ((i * 313) % 1400),
+          peak: 0.14 + progress * 0.06,
+          dur: 0.010,
+          isAccent: false
+        });
       }
 
+      // 3. Crisp per-character detent lock clicks synced 1:1 to NeonScrambleReveal (280ms -> 1140ms)
       for (let idx = 0; idx < safeCount; idx++) {
         const lockOffsetSec = (280 + (idx / safeCount) * 860) / 1000;
         const lockTime = now + lockOffsetSec;
-        if (isPandora) {
-          triggerVaultTumbler(ctx, lockTime, 1.15 + (idx / safeCount) * 0.65, 0.65);
-        } else {
-          const lockFreq = 1318.5 + (idx / safeCount) * 780;
-          triggerDigitalTick(ctx, lockTime, lockFreq, 0.18, 0.055);
-        }
+        const ratio = idx / safeCount;
+        triggerTextTickerClick(ctx, lockTime, {
+          toneHz: (isPandora ? 1500 : 2100) + ratio * 1100,
+          noiseHz: (isPandora ? 3400 : 4800) + ratio * 1200,
+          peak: 0.26,
+          dur: 0.015,
+          isAccent: true
+        });
       }
 
+      // 4. Final Premium Text Lock-In Impact (~1.16s):
+      //    Tight warm soft-sub pop + crisp glassy air snap + subtle airy harmonic shimmer
       const finalTime = now + 1.16;
 
-      if (isPandora) {
-        const oscBoom = ctx.createOscillator();
-        const gainBoom = ctx.createGain();
-        oscBoom.type = 'sine';
-        oscBoom.frequency.setValueAtTime(118, finalTime);
-        oscBoom.frequency.exponentialRampToValueAtTime(32, finalTime + 1.1);
+      // 4a. Clean, punchy soft-sub pop (feels luxurious and tight, never distorted)
+      const oscPop = ctx.createOscillator();
+      const gainPop = ctx.createGain();
+      oscPop.type = 'sine';
+      oscPop.frequency.setValueAtTime(isPandora ? 112 : 124, finalTime);
+      oscPop.frequency.exponentialRampToValueAtTime(isPandora ? 38 : 44, finalTime + 0.19);
 
-        gainBoom.gain.setValueAtTime(0.0001, finalTime);
-        gainBoom.gain.linearRampToValueAtTime(1.25, finalTime + 0.02);
-        gainBoom.gain.exponentialRampToValueAtTime(0.0001, finalTime + 1.6);
+      gainPop.gain.setValueAtTime(0.0001, finalTime);
+      gainPop.gain.linearRampToValueAtTime(0.88, finalTime + 0.008);
+      gainPop.gain.exponentialRampToValueAtTime(0.0001, finalTime + 0.34);
 
-        oscBoom.connect(gainBoom);
-        gainBoom.connect(ctx.destination);
-        oscBoom.start(finalTime);
-        oscBoom.stop(finalTime + 1.65);
-        activeNodesRef.current.push({ osc: oscBoom, gain: gainBoom });
+      oscPop.connect(gainPop);
+      gainPop.connect(ctx.destination);
+      oscPop.start(finalTime);
+      oscPop.stop(finalTime + 0.38);
+      activeNodesRef.current.push({ osc: oscPop, gain: gainPop });
 
-        [261.63, 392.0, 587.33, 783.99, 987.77, 1318.51].forEach((freq, i) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = i < 2 ? 'triangle' : 'sine';
-          osc.frequency.setValueAtTime(freq, finalTime);
+      // 4b. Crisp tactile final snap + silky micro-air bloom
+      triggerTextTickerClick(ctx, finalTime, {
+        toneHz: 3200,
+        noiseHz: 5600,
+        peak: 0.36,
+        dur: 0.018,
+        isAccent: true
+      });
+      triggerAirWhoosh(ctx, finalTime, {
+        duration: 0.28,
+        startFreq: 3200,
+        endFreq: 1200,
+        peak: 0.24,
+        q: 1.2
+      });
 
-          const peak = i < 2 ? 0.16 : 0.11;
-          gain.gain.setValueAtTime(0.0001, finalTime);
-          gain.gain.linearRampToValueAtTime(peak, finalTime + 0.03 + i * 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.0001, finalTime + 3.2);
+      // 4c. Subtle, ultra-clean modern UI shimmer tail (soft sine fifth + octave, fast graceful fade)
+      const shimmerFreqs = isPandora
+        ? [523.25, 783.99, 1567.98] // C5, G5, G6 (warm luminous)
+        : [783.99, 1174.66, 1567.98]; // G5, D6, G6 (crisp crystalline)
 
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(finalTime);
-          osc.stop(finalTime + 3.3);
-          activeNodesRef.current.push({ osc, gain });
-        });
-      } else {
-        const oscSub = ctx.createOscillator();
-        const gainSub = ctx.createGain();
-        oscSub.type = 'sine';
-        oscSub.frequency.setValueAtTime(135, finalTime);
-        oscSub.frequency.exponentialRampToValueAtTime(38, finalTime + 0.55);
+      shimmerFreqs.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, finalTime);
 
-        gainSub.gain.setValueAtTime(0.0001, finalTime);
-        gainSub.gain.linearRampToValueAtTime(0.95, finalTime + 0.015);
-        gainSub.gain.exponentialRampToValueAtTime(0.0001, finalTime + 0.85);
+        const peak = i === 0 ? 0.11 : i === 1 ? 0.085 : 0.055;
+        gain.gain.setValueAtTime(0.0001, finalTime);
+        gain.gain.linearRampToValueAtTime(peak, finalTime + 0.01 + i * 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, finalTime + (isPandora ? 1.55 : 1.25));
 
-        oscSub.connect(gainSub);
-        gainSub.connect(ctx.destination);
-        oscSub.start(finalTime);
-        oscSub.stop(finalTime + 0.9);
-        activeNodesRef.current.push({ osc: oscSub, gain: gainSub });
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(finalTime);
+        osc.stop(finalTime + 1.65);
+        activeNodesRef.current.push({ osc, gain });
+      });
 
-        [587.33, 880.0, 1318.51, 1479.98].forEach((freq, i) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, finalTime);
-
-          gain.gain.setValueAtTime(0.0001, finalTime);
-          gain.gain.linearRampToValueAtTime(0.15 - i * 0.02, finalTime + 0.012);
-          gain.gain.exponentialRampToValueAtTime(0.0001, finalTime + 2.3);
-
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(finalTime);
-          osc.stop(finalTime + 2.4);
-          activeNodesRef.current.push({ osc, gain });
-        });
-      }
-
-      if (withHaptics && navigator.vibrate) navigator.vibrate([40, 50, 110]);
+      if (withHaptics && navigator.vibrate) navigator.vibrate([30, 40, 85]);
     } catch (e) {}
   };
 
@@ -1672,6 +1644,8 @@ export default function App() {
   const searchParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const [isMasterView, setIsMasterView] = useState(() => searchParams.has('master'));
   const [skipEntryPrompt, setSkipEntryPrompt] = useState(false);
+  const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
   const roomID = searchParams.get('room') || 'v2-stage';
 
   // Enforce strict 1.0 viewport scale so iOS Safari cannot stay magnified/pinch-zoomed during reveals
@@ -1692,9 +1666,43 @@ export default function App() {
     } catch (e) {}
   }, []);
 
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+    } catch (e) {}
+    setIsMasterView(true);
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-[100dvh] bg-black flex items-center justify-center text-zinc-500 font-mono text-xs tracking-widest">
+        CONNECTING...
+      </div>
+    );
+  }
+
+  // Gate Master Deck behind Firebase Authentication so spectators cannot access controls
+  if (isMasterView && !user) {
+    return (
+      <AdminLogin
+        onSuccess={() => setIsMasterView(true)}
+        onReturnToAudience={() => setIsMasterView(false)}
+      />
+    );
+  }
+
   return isMasterView ? (
     <ControlView 
-      roomID={roomID} 
+      roomID={roomID}
+      onLogout={handleLogout}
       onSwitchToHeartbeatView={() => {
         setSkipEntryPrompt(true);
         setIsMasterView(false);
@@ -1702,17 +1710,103 @@ export default function App() {
     />
   ) : (
     <AudienceView 
-      roomID={roomID} 
+      roomID={roomID}
+      isAdmin={Boolean(user)}
       skipEntryPrompt={skipEntryPrompt}
-      onEnterMaster={() => setIsMasterView(true)}
+      onEnterMaster={() => {
+        if (user) setIsMasterView(true);
+      }}
     />
+  );
+}
+
+// ==========================================
+// ADMIN LOGIN WALL (Protects Master Deck)
+// ==========================================
+function AdminLogin({ onSuccess, onReturnToAudience }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (onSuccess) onSuccess();
+    } catch (err) {
+      setError('Invalid email or password');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-[100dvh] bg-black text-white flex flex-col items-center justify-center p-6 select-none">
+      <form
+        onSubmit={handleLogin}
+        className="w-full max-w-xs bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4 shadow-2xl"
+      >
+        <div className="text-center space-y-1">
+          <div className="text-[10px] font-mono font-bold uppercase tracking-[0.3em] text-cyan-400">
+            🔒 Access Restricted
+          </div>
+          <h1 className="text-xs font-black uppercase tracking-[0.22em] text-zinc-200">
+            Performer Login
+          </h1>
+        </div>
+
+        <input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="Admin Email"
+          autoComplete="email"
+          className="w-full bg-black border border-zinc-800 focus:border-cyan-500 rounded-xl px-4 py-3 text-base sm:text-sm text-white outline-none select-text"
+        />
+        <input
+          type="password"
+          required
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="Password"
+          autoComplete="current-password"
+          className="w-full bg-black border border-zinc-800 focus:border-cyan-500 rounded-xl px-4 py-3 text-base sm:text-sm text-white outline-none select-text"
+        />
+
+        {error && (
+          <p className="text-[11px] text-red-400 font-mono text-center">{error}</p>
+        )}
+
+        <button
+          type="submit"
+          disabled={loading}
+          className="w-full py-3 rounded-xl bg-cyan-600 border border-cyan-400 text-xs font-black uppercase tracking-widest text-white shadow-[0_0_15px_rgba(0,240,255,0.3)] active:bg-cyan-500 disabled:opacity-50"
+        >
+          {loading ? 'SIGNING IN...' : 'SIGN IN'}
+        </button>
+
+        {onReturnToAudience && (
+          <button
+            type="button"
+            onClick={onReturnToAudience}
+            className="w-full py-2 text-[10px] font-mono uppercase tracking-widest text-zinc-500 hover:text-zinc-300"
+          >
+            ← Return to Experience
+          </button>
+        )}
+      </form>
+    </div>
   );
 }
 
 // ==========================================
 // AUDIENCE VIEW (Spectator's Phone)
 // ==========================================
-function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
+function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnterMaster }) {
   const [cameraReady, setCameraReady] = useState(skipEntryPrompt);
   const [isFlashing, setIsFlashing] = useState(false);
   const [flashIntensity, setFlashIntensity] = useState(100);
@@ -2258,13 +2352,16 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       else feedbackUrlRef.current = DEFAULT_FEEDBACK_URL;
     });
 
-    const textRef = ref(db, `${roomID}/buttonText`);
-    const unsubText = onValue(textRef, (snapshot) => {
-      const val = snapshot.val();
-      const cleaned = val && val.trim() !== '' ? val.trim() : '';
-      setKickerWord(cleaned);
-      kickerWordRef.current = cleaned;
-    });
+    let unsubText = () => {};
+    if (isAdmin) {
+      const textRef = ref(db, `${roomID}/buttonText`);
+      unsubText = onValue(textRef, (snapshot) => {
+        const val = snapshot.val();
+        const cleaned = val && val.trim() !== '' ? val.trim() : '';
+        setKickerWord(cleaned);
+        kickerWordRef.current = cleaned;
+      });
+    }
 
     const holdUpTextRef = ref(db, `${roomID}/showHoldUpText`);
     const unsubHoldUpText = onValue(holdUpTextRef, (snapshot) => {
@@ -2359,7 +2456,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
         audioCtxRef.current = null;
       }
     };
-  }, [roomID]);
+  }, [roomID, isAdmin]);
 
   const handleCommand = (command, isInitialLoad = false) => {
     clearTimeout(timerRef.current);
@@ -2478,8 +2575,9 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
     }
   };
 
-  // 5-Tap Secret Zone in Bottom Right
+  // Admin-Only 5-Tap Return Trigger on Top-Left Status Dot
   const handleSecretClick = () => {
+    if (!isAdmin) return;
     const currentTime = new Date().getTime();
     if (currentTime - secretLastClickTime.current < 500) {
       secretClickCount.current += 1;
@@ -2492,9 +2590,6 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
       secretClickCount.current = 0;
       if (onEnterMaster) {
         onEnterMaster();
-      } else {
-        const separator = window.location.search ? '&' : '?';
-        window.location.href = window.location.pathname + window.location.search + separator + 'master=true';
       }
     }
   };
@@ -2609,15 +2704,13 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
         }
       `}</style>
 
-      <div className="absolute top-4 left-4 z-50 opacity-20">
-        <div className={`w-3 h-3 rounded-full ${dbStatus === 'live' ? 'bg-green-500 shadow-[0_0_10px_#22c55e]' : dbStatus === 'error' ? 'bg-red-500 shadow-[0_0_10px_#ef4444]' : 'bg-yellow-500 animate-pulse'}`}></div>
+      {/* Top-Left Status Dot (Admin-Only 5-Tap Return to Master Deck; completely inert for spectators) */}
+      <div
+        onPointerDown={isAdmin ? (e) => { e.stopPropagation(); handleSecretClick(); } : undefined}
+        className={`absolute top-1 left-1 z-[100] p-3 ${isAdmin ? 'cursor-pointer touch-none' : 'pointer-events-none'}`}
+      >
+        <div className={`w-3 h-3 rounded-full opacity-25 ${dbStatus === 'live' ? 'bg-green-500 shadow-[0_0_10px_#22c55e]' : dbStatus === 'error' ? 'bg-red-500 shadow-[0_0_10px_#ef4444]' : 'bg-yellow-500 animate-pulse'}`}></div>
       </div>
-
-      {/* Secret Tap Area Restored */}
-      <div 
-        onPointerDown={(e) => { e.stopPropagation(); handleSecretClick(); }} 
-        className="absolute bottom-0 right-0 w-32 h-32 z-[100] bg-black/0 touch-none" 
-      />
 
       <video ref={videoRef} autoPlay playsInline muted className="fixed top-0 left-0 opacity-[0.01] w-4 h-4 pointer-events-none z-0" />
 
@@ -2820,7 +2913,7 @@ function AudienceView({ roomID, skipEntryPrompt = false, onEnterMaster }) {
 // ==========================================
 // SHOW CONTROL VIEW (Master Deck)
 // ==========================================
-function ControlView({ roomID, onSwitchToHeartbeatView }) {
+function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
   const [isReady, setIsReady] = useState(false);
   const trackRef = useRef(null);
   const localVideoRef = useRef(null);
@@ -4775,6 +4868,19 @@ function ControlView({ roomID, onSwitchToHeartbeatView }) {
           >
             👁️ TEST SPECTATOR VIEW
           </button>
+
+          {onLogout && (
+            <button
+              type="button"
+              onClick={() => {
+                stopLocalSfxPreview();
+                onLogout();
+              }}
+              className="w-full py-2.5 rounded bg-red-950/60 border border-red-500/50 text-red-300 font-bold text-[10px] tracking-widest uppercase transition-colors flex justify-center items-center"
+            >
+              🔒 SIGN OUT ADMIN
+            </button>
+          )}
         </div>
       )}
 
