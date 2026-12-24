@@ -2575,7 +2575,7 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
     }
   };
 
-  // Admin-Only 5-Tap Return Trigger on Top-Left Status Dot
+  // Admin-Only 5-Tap Return Trigger in Bottom-Right Corner
   const handleSecretClick = () => {
     if (!isAdmin) return;
     const currentTime = new Date().getTime();
@@ -2704,13 +2704,18 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
         }
       `}</style>
 
-      {/* Top-Left Status Dot (Admin-Only 5-Tap Return to Master Deck; completely inert for spectators) */}
-      <div
-        onPointerDown={isAdmin ? (e) => { e.stopPropagation(); handleSecretClick(); } : undefined}
-        className={`absolute top-1 left-1 z-[100] p-3 ${isAdmin ? 'cursor-pointer touch-none' : 'pointer-events-none'}`}
-      >
-        <div className={`w-3 h-3 rounded-full opacity-25 ${dbStatus === 'live' ? 'bg-green-500 shadow-[0_0_10px_#22c55e]' : dbStatus === 'error' ? 'bg-red-500 shadow-[0_0_10px_#ef4444]' : 'bg-yellow-500 animate-pulse'}`}></div>
+      {/* Top-Left Status Dot (Visual-only indicator) */}
+      <div className="absolute top-4 left-4 z-50 opacity-25 pointer-events-none">
+        <div className={`w-3 h-3 rounded-full ${dbStatus === 'live' ? 'bg-green-500 shadow-[0_0_10px_#22c55e]' : dbStatus === 'error' ? 'bg-red-500 shadow-[0_0_10px_#ef4444]' : 'bg-yellow-500 animate-pulse'}`}></div>
       </div>
+
+      {/* Admin-Only 5-Tap Return Zone in Bottom-Right Corner (not rendered at all for spectators) */}
+      {isAdmin && (
+        <div
+          onPointerDown={(e) => { e.stopPropagation(); handleSecretClick(); }}
+          className="absolute bottom-0 right-0 w-24 h-24 z-[100] bg-black/0 touch-none cursor-pointer"
+        />
+      )}
 
       <video ref={videoRef} autoPlay playsInline muted className="fixed top-0 left-0 opacity-[0.01] w-4 h-4 pointer-events-none z-0" />
 
