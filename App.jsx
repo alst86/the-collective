@@ -3051,6 +3051,10 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
   const redirectPressTimer = useRef(null);
   const isRedirectPressing = useRef(false);
 
+  const [isLogoutHolding, setIsLogoutHolding] = useState(false);
+  const logoutPressTimer = useRef(null);
+  const isLogoutPressing = useRef(false);
+
   const overlayExitClickCount = useRef(0);
   const overlayExitLastClickTime = useRef(0);
 
@@ -3469,6 +3473,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
       clearInterval(focusInterval);
       clearTimeout(recConfirmTimeoutRef.current);
       clearTimeout(cueLockConfirmTimeoutRef.current);
+      clearTimeout(logoutPressTimer.current);
       clearMasterPhaseTimeouts();
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
@@ -4142,6 +4147,33 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
     }
   };
 
+  const handleLogoutDown = (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (isLogoutPressing.current) return;
+    isLogoutPressing.current = true;
+    setIsLogoutHolding(true);
+    if (navigator.vibrate) navigator.vibrate(25);
+    clearTimeout(logoutPressTimer.current);
+    logoutPressTimer.current = setTimeout(() => {
+      logoutPressTimer.current = null;
+      isLogoutPressing.current = false;
+      setIsLogoutHolding(false);
+      if (navigator.vibrate) navigator.vibrate([40, 40, 80]);
+      stopLocalSfxPreview();
+      if (onLogout) onLogout();
+    }, 1200);
+  };
+
+  const handleLogoutUp = (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    isLogoutPressing.current = false;
+    setIsLogoutHolding(false);
+    if (logoutPressTimer.current) {
+      clearTimeout(logoutPressTimer.current);
+      logoutPressTimer.current = null;
+    }
+  };
+
   const handleOverlayTouchStart = (clientX, clientY, touchCount = 1) => {
     const phase = masterMonitorPhaseRef.current;
     if (touchCount > 1) {
@@ -4678,7 +4710,10 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
           onPointerDown={(e) => {
             e.stopPropagation();
             setIsSettingsOpen((prev) => {
-              if (prev) stopLocalSfxPreview();
+              if (prev) {
+                stopLocalSfxPreview();
+                handleLogoutUp();
+              }
               return !prev;
             });
           }}
@@ -4875,16 +4910,32 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
           </button>
 
           {onLogout && (
-            <button
-              type="button"
-              onClick={() => {
-                stopLocalSfxPreview();
-                onLogout();
-              }}
-              className="w-full py-2.5 rounded bg-red-950/60 border border-red-500/50 text-red-300 font-bold text-[10px] tracking-widest uppercase transition-colors flex justify-center items-center"
-            >
-              🔒 SIGN OUT ADMIN
-            </button>
+            <div className="pt-2 border-t border-zinc-800/80">
+              <button
+                type="button"
+                onPointerDown={handleLogoutDown}
+                onPointerUp={handleLogoutUp}
+                onPointerLeave={handleLogoutUp}
+                onPointerCancel={handleLogoutUp}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`relative overflow-hidden w-full py-2.5 rounded border font-bold text-[10px] tracking-widest uppercase transition-colors flex justify-center items-center select-none touch-none ${
+                  isLogoutHolding
+                    ? 'bg-red-950 border-red-400 text-white'
+                    : 'bg-red-950/50 border-red-500/45 text-red-300'
+                }`}
+              >
+                <span
+                  style={{
+                    width: isLogoutHolding ? '100%' : '0%',
+                    transition: isLogoutHolding ? 'width 1.2s linear' : 'width 0.12s ease-out'
+                  }}
+                  className="absolute inset-y-0 left-0 bg-red-600/80 pointer-events-none"
+                />
+                <span className="relative z-10 pointer-events-none">
+                  {isLogoutHolding ? '⏳ KEEP HOLDING TO SIGN OUT...' : '🔒 HOLD TO SIGN OUT ADMIN'}
+                </span>
+              </button>
+            </div>
           )}
         </div>
       )}
