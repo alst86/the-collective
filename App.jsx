@@ -2995,6 +2995,8 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
   const [injectPushStatus, setInjectPushStatus] = useState('');
   const injectPushStatusTimerRef = useRef(null);
   const manualPushHoldUntilRef = useRef(0);
+  const pollGenerationRef = useRef(0);
+  const isPollingRef = useRef(false);
   const [injectKey, setInjectKey] = useState(() => localStorage.getItem('magicInjectKey') || 'peek');
   const [isInjectSyncing, setIsInjectSyncing] = useState(() => {
     const saved = localStorage.getItem('magicInjectSyncing');
@@ -3357,9 +3359,17 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
 
   useEffect(() => {
     let timer;
+    let cancelled = false;
+
     const executeMasterPoll = async () => {
+      if (cancelled) return;
       if (!isInjectSyncing || !injectUrl || !injectUrl.trim()) return;
+      if (isPollingRef.current) return;
       if (Date.now() < manualPushHoldUntilRef.current) return;
+
+      isPollingRef.current = true;
+      const myGen = pollGenerationRef.current;
+
       try {
         const cleanEndpoint = injectUrl.trim();
         const sep = cleanEndpoint.includes('?') ? '&' : '?';
@@ -3375,6 +3385,11 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
           const proxyUrl = `https://api.allorigins.win/raw?url=${targetUrl}&_t=${Date.now()}`;
           const res2 = await fetch(proxyUrl, { cache: 'no-store' });
           text = await res2.text();
+        }
+
+        // Discard stale in-flight poll if a manual Set Word / Clear happened while fetching
+        if (cancelled || myGen !== pollGenerationRef.current || Date.now() < manualPushHoldUntilRef.current) {
+          return;
         }
 
         let word = "";
@@ -3414,14 +3429,30 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
         } else if (isBaselineCaptureRef.current) {
           isBaselineCaptureRef.current = false;
         }
-      } catch (e) {}
+      } catch (e) {
+      } finally {
+        isPollingRef.current = false;
+      }
+    };
+
+    const handleWakePoll = () => {
+      if (document.visibilityState === 'visible') {
+        executeMasterPoll();
+      }
     };
 
     if (isInjectSyncing && injectUrl) {
       executeMasterPoll();
-      timer = setInterval(executeMasterPoll, 1500); 
+      timer = setInterval(executeMasterPoll, 400);
+      document.addEventListener('visibilitychange', handleWakePoll);
+      window.addEventListener('focus', executeMasterPoll);
     }
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleWakePoll);
+      window.removeEventListener('focus', executeMasterPoll);
+    };
   }, [isInjectSyncing, injectUrl, injectKey, roomID]);
 
   useEffect(() => {
@@ -3716,6 +3747,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
       }
 
       lastInjectRef.current = word;
+      manualPushHoldUntilRef.current = Date.now() + 350;
       showPushFeedback('SENT TO INJECT ✓');
     } catch (err) {
       // Fallback: no-cors GET still delivers the word even if a custom endpoint omits CORS headers
@@ -3734,6 +3766,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
           keepalive: true
         });
         lastInjectRef.current = word;
+        manualPushHoldUntilRef.current = Date.now() + 350;
         showPushFeedback('SENT TO INJECT ✓');
       } catch (err2) {
         showPushFeedback('INJECT SEND FAILED');
@@ -3746,13 +3779,14 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
     if (e && e.stopPropagation) e.stopPropagation();
     const rawVal = peekInputRef.current ? peekInputRef.current.value : customText;
     const trimmed = (rawVal || '').trim();
+    pollGenerationRef.current += 1;
     manualOverrideActiveRef.current = true;
     setCustomText(trimmed);
     setPeekedWord(trimmed);
     peekedWordRef.current = trimmed;
     if (trimmed) {
       lastInjectRef.current = trimmed;
-      manualPushHoldUntilRef.current = Date.now() + 4000;
+      manualPushHoldUntilRef.current = Date.now() + 1800;
     }
     set(ref(db, `${roomID}/buttonText`), trimmed).catch(() => {});
     set(ref(db, `${roomID}/promptHoldUp`), Boolean(trimmed)).catch(() => {});
@@ -3765,6 +3799,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
 
   const handleClearCustomText = (e) => {
     if (e && e.stopPropagation) e.stopPropagation();
+    pollGenerationRef.current += 1;
     manualOverrideActiveRef.current = true;
     setCustomText('');
     setPeekedWord('');
