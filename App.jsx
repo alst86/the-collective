@@ -2777,12 +2777,9 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
               </div>
             </div>
 
-            <div className="w-full max-w-xs text-center pb-2 space-y-1.5">
+            <div className="w-full max-w-xs text-center pb-2">
               <p className="text-zinc-600 text-[10px] font-semibold uppercase tracking-[0.24em] leading-relaxed">
-                Allow camera access when prompted to sync your flashlight
-              </p>
-              <p className="text-zinc-500 text-[9px] font-medium uppercase tracking-[0.24em]">
-                No video is recorded
+                Please allow access when prompted to join the experience
               </p>
             </div>
           </div>
