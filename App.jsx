@@ -1827,9 +1827,6 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
 
   const [promptIndex, setPromptIndex] = useState(0);
   const [promptFade, setPromptFade] = useState(true);
-  const [isThumbHolding, setIsThumbHolding] = useState(false);
-  const [thumbFocused, setThumbFocused] = useState(false);
-  const thumbHoldTimerRef = useRef(null);
 
   const [stagePhase, setStagePhase] = useState('PULSE');
   const [emblemVisible, setEmblemVisible] = useState(false);
@@ -2239,26 +2236,6 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
     }
   };
 
-  const handleThumbDown = (e) => {
-    e.stopPropagation();
-    unlockAudio();
-    setIsThumbHolding(true);
-    playHeartbeatThud(false);
-    if (navigator.vibrate) navigator.vibrate(60);
-
-    clearTimeout(thumbHoldTimerRef.current);
-    thumbHoldTimerRef.current = setTimeout(() => {
-      setThumbFocused(true);
-      playHeartbeatThud(true);
-      if (navigator.vibrate) navigator.vibrate([50, 80, 90]);
-    }, 900);
-  };
-
-  const handleThumbUp = () => {
-    setIsThumbHolding(false);
-    clearTimeout(thumbHoldTimerRef.current);
-  };
-
   const runRevealSequence = (wordToReveal, incomingTheme) => {
     clearPhaseTimeouts();
     stopActiveSynthNodes();
@@ -2435,7 +2412,6 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
     
     return () => {
       clearTimeout(uiTimer);
-      clearTimeout(thumbHoldTimerRef.current);
       clearPhaseTimeouts();
       stopActiveSynthNodes();
       unsubFeedback();
@@ -2472,7 +2448,6 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
       stopActiveSynthNodes();
       applyTorch(false);
       setHoldUpPromptActive(false);
-      setThumbFocused(false);
       setEmblemVisible(false);
       setShutterStage('CLOSED_WHITE');
       setStormVisible(false);
@@ -2628,11 +2603,14 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
   const isHighContrastFlash = effectiveDarkness >= 0.5;
 
   return (
-    <div className={`min-h-[100dvh] relative flex flex-col items-center justify-center transition-colors duration-300 overflow-hidden select-none ${
-      stagePhase !== 'PULSE' ? 'bg-black text-white' :
-      !cameraReady ? 'bg-[#f4f4f2] text-black' :
-      'bg-white text-black'
-    }`}>
+    <div
+      onPointerDown={cameraReady ? unlockAudio : undefined}
+      className={`min-h-[100dvh] relative flex flex-col items-center justify-center transition-colors duration-300 overflow-hidden select-none ${
+        stagePhase !== 'PULSE' ? 'bg-black text-white' :
+        !cameraReady ? 'bg-[#f4f4f2] text-black' :
+        'bg-white text-black'
+      }`}
+    >
       {stagePhase === 'PULSE' && cameraReady && (
         <div
           style={{ opacity: effectiveDarkness }}
@@ -2799,9 +2777,12 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
               </div>
             </div>
 
-            <div className="w-full max-w-xs text-center pb-2">
-              <p className="text-zinc-400 text-[9.5px] font-medium uppercase tracking-[0.26em] leading-relaxed">
-                Please allow camera access when prompted to join the experience
+            <div className="w-full max-w-xs text-center pb-2 space-y-1.5">
+              <p className="text-zinc-600 text-[10px] font-semibold uppercase tracking-[0.24em] leading-relaxed">
+                Allow camera access when prompted to sync your flashlight
+              </p>
+              <p className="text-zinc-500 text-[9px] font-medium uppercase tracking-[0.24em]">
+                No video is recorded
               </p>
             </div>
           </div>
@@ -2823,13 +2804,13 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
               </p>
             </div>
 
-            <div className="flex-1 flex flex-col items-center justify-center w-full relative">
+            <div className="flex-1 flex flex-col items-center justify-center w-full relative pointer-events-none">
               <div className="absolute inset-x-0 flex items-center justify-center pointer-events-none overflow-hidden">
                 <svg 
                   viewBox="0 0 400 100" 
                   className={`w-full max-w-md h-24 transition-all duration-150 ${
-                    isFlashing || isThumbHolding 
-                      ? 'opacity-65 scale-y-125' 
+                    isFlashing
+                      ? 'opacity-65 scale-y-125'
                       : 'opacity-20 scale-y-100'
                   }`}
                 >
@@ -2844,52 +2825,21 @@ function AudienceView({ roomID, isAdmin = false, skipEntryPrompt = false, onEnte
                 </svg>
               </div>
 
-              <div 
-                onPointerDown={handleThumbDown}
-                onPointerUp={handleThumbUp}
-                onPointerLeave={handleThumbUp}
-                onPointerCancel={handleThumbUp}
-                onContextMenu={(e) => e.preventDefault()}
-                className="relative flex items-center justify-center w-56 h-56 cursor-pointer touch-none z-10"
-              >
+              <div className="relative flex items-center justify-center w-56 h-56 pointer-events-none z-10">
                 <div 
                   className="absolute w-24 h-24 border border-red-600/40 rounded-full pointer-events-none"
-                  style={{ animation: `inwardThoughtWave ${isThumbHolding ? '1.6s' : '3.6s'} cubic-bezier(0.2, 0.8, 0.4, 1) infinite` }}
+                  style={{ animation: 'inwardThoughtWave 3.6s cubic-bezier(0.2, 0.8, 0.4, 1) infinite' }}
                 />
                 <div 
                   className="absolute w-24 h-24 border border-red-600/30 rounded-full pointer-events-none"
-                  style={{ animation: `inwardThoughtWave ${isThumbHolding ? '1.6s' : '3.6s'} cubic-bezier(0.2, 0.8, 0.4, 1) infinite 1.2s` }}
+                  style={{ animation: 'inwardThoughtWave 3.6s cubic-bezier(0.2, 0.8, 0.4, 1) infinite 1.2s' }}
                 />
                 <div 
                   className="absolute w-24 h-24 border border-red-600/25 rounded-full pointer-events-none"
-                  style={{ animation: `inwardThoughtWave ${isThumbHolding ? '1.6s' : '3.6s'} cubic-bezier(0.2, 0.8, 0.4, 1) infinite 2.4s` }}
+                  style={{ animation: 'inwardThoughtWave 3.6s cubic-bezier(0.2, 0.8, 0.4, 1) infinite 2.4s' }}
                 />
 
-                {isThumbHolding && (
-                  <div className="absolute w-32 h-32 rounded-full bg-red-600/20 animate-ping pointer-events-none" />
-                )}
-
-                <div 
-                  className={`rounded-full bg-red-600 transition-all duration-200 shadow-[0_0_25px_rgba(220,38,38,0.65)] ${
-                    isThumbHolding ? 'w-11 h-11 scale-110' : thumbFocused ? 'w-8 h-8' : 'w-7 h-7'
-                  }`}
-                />
-              </div>
-
-              <div className="mt-2 text-center pointer-events-none z-20 px-6">
-                {thumbFocused ? (
-                  <p className="text-[10px] font-mono font-bold uppercase tracking-[0.25em] text-red-600">
-                    ♥ Presence Felt
-                  </p>
-                ) : isThumbHolding ? (
-                  <p className="text-[10px] font-mono font-bold uppercase tracking-[0.25em] text-red-500">
-                    ♥ Feeling the Pulse...
-                  </p>
-                ) : (
-                  <p className="text-[9.5px] font-mono font-bold uppercase tracking-[0.25em] text-zinc-400">
-                    Hold Thumb on Pulse to Focus
-                  </p>
-                )}
+                <div className="w-7 h-7 rounded-full bg-red-600 transition-all duration-200 shadow-[0_0_25px_rgba(220,38,38,0.65)]" />
               </div>
             </div>
 
