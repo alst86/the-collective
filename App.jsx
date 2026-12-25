@@ -9,6 +9,7 @@ import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebas
 
 const DEFAULT_REDIRECT_URL = 'https://instagram.com/andrewleemagic';
 const DEFAULT_FEEDBACK_URL = 'https://andrewleemagic.com/feedback';
+const DEFAULT_INJECT_PUSH_URL = 'https://i.alst.app/s';
 const APP_QR_URL = 'https://app.andrewleemagic.com';
 const FEEDBACK_DELAY_MS = 30 * 1000; // 30 seconds
 
@@ -2987,6 +2988,13 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
   const [customText, setCustomText] = useState('');
   
   const [injectUrl, setInjectUrl] = useState(() => localStorage.getItem('magicInjectUrl') || '');
+  const [injectPushUrl, setInjectPushUrl] = useState(() => {
+    const saved = localStorage.getItem('magicInjectPushUrl');
+    return saved !== null ? saved : DEFAULT_INJECT_PUSH_URL;
+  });
+  const [injectPushStatus, setInjectPushStatus] = useState('');
+  const injectPushStatusTimerRef = useRef(null);
+  const manualPushHoldUntilRef = useRef(0);
   const [injectKey, setInjectKey] = useState(() => localStorage.getItem('magicInjectKey') || 'peek');
   const [isInjectSyncing, setIsInjectSyncing] = useState(() => {
     const saved = localStorage.getItem('magicInjectSyncing');
@@ -3118,6 +3126,9 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
             }
             if (!localStorage.getItem('magicInjectUrl') && typeof s.injectUrl === 'string' && s.injectUrl) {
               setInjectUrl(s.injectUrl);
+            }
+            if (localStorage.getItem('magicInjectPushUrl') === null && typeof s.injectPushUrl === 'string') {
+              setInjectPushUrl(s.injectPushUrl);
             }
             if (!localStorage.getItem('magicInjectKey') && typeof s.injectKey === 'string' && s.injectKey) {
               setInjectKey(s.injectKey);
@@ -3311,6 +3322,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
   useEffect(() => {
     try {
       localStorage.setItem('magicInjectUrl', injectUrl);
+      localStorage.setItem('magicInjectPushUrl', injectPushUrl);
       localStorage.setItem('magicInjectKey', injectKey);
       localStorage.setItem('magicInjectSyncing', JSON.stringify(isInjectSyncing));
       localStorage.setItem('magicRedirectUrl', redirectUrl);
@@ -3330,6 +3342,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
         redirectUrl,
         feedbackUrl,
         injectUrl,
+        injectPushUrl,
         injectKey,
         isInjectSyncing,
         revealTheme,
@@ -3340,12 +3353,13 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
         updatedAt: Date.now()
       }).catch(() => {});
     }
-  }, [injectUrl, injectKey, isInjectSyncing, redirectUrl, feedbackUrl, revealTheme, sfxEnabled, flashIntensity, postLockCaption, postLockCaptionEnabled, roomID]);
+  }, [injectUrl, injectPushUrl, injectKey, isInjectSyncing, redirectUrl, feedbackUrl, revealTheme, sfxEnabled, flashIntensity, postLockCaption, postLockCaptionEnabled, roomID]);
 
   useEffect(() => {
     let timer;
     const executeMasterPoll = async () => {
       if (!isInjectSyncing || !injectUrl || !injectUrl.trim()) return;
+      if (Date.now() < manualPushHoldUntilRef.current) return;
       try {
         const cleanEndpoint = injectUrl.trim();
         const sep = cleanEndpoint.includes('?') ? '&' : '?';
@@ -3474,6 +3488,7 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
       clearTimeout(recConfirmTimeoutRef.current);
       clearTimeout(cueLockConfirmTimeoutRef.current);
       clearTimeout(logoutPressTimer.current);
+      clearTimeout(injectPushStatusTimerRef.current);
       clearMasterPhaseTimeouts();
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
@@ -3640,6 +3655,92 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
     }, 50);
   };
 
+  const pushWordToInject = async (word) => {
+    const rawBase = (injectPushUrl || '').trim();
+    if (!rawBase || !word) return;
+
+    let cleanBase = rawBase;
+    if (!cleanBase.startsWith('http') && !cleanBase.includes('://')) {
+      cleanBase = `https://${cleanBase}`;
+    }
+
+    const encoded = encodeURIComponent(word);
+    clearTimeout(injectPushStatusTimerRef.current);
+    setInjectPushStatus('SENDING TO INJECT...');
+
+    const showPushFeedback = (msg) => {
+      setInjectPushStatus(msg);
+      clearTimeout(injectPushStatusTimerRef.current);
+      injectPushStatusTimerRef.current = setTimeout(() => {
+        setInjectPushStatus('');
+      }, 3000);
+    };
+
+    try {
+      let targetUrl = '';
+      let isPostJson = false;
+
+      if (cleanBase.includes('{word}')) {
+        targetUrl = cleanBase.replace(/\{word\}/g, encoded);
+      } else if (/\/s\/?$/i.test(cleanBase)) {
+        if (word.includes('/')) {
+          const origin = new URL(cleanBase).origin;
+          targetUrl = `${origin}/api/relay?set=${encoded}`;
+        } else {
+          targetUrl = `${cleanBase.replace(/\/+$/, '')}/${encoded}`;
+        }
+      } else if (/[?&](set|peek|value|text)=$/i.test(cleanBase)) {
+        targetUrl = `${cleanBase}${encoded}`;
+      } else {
+        targetUrl = cleanBase;
+        isPostJson = true;
+      }
+
+      if (isPostJson) {
+        const keyName = (injectKey || 'peek').trim() || 'peek';
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [keyName]: word, peek: word, value: word, type: 'text' }),
+          cache: 'no-store',
+          keepalive: true
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } else {
+        const res = await fetch(targetUrl, {
+          method: 'GET',
+          cache: 'no-store',
+          keepalive: true
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      }
+
+      lastInjectRef.current = word;
+      showPushFeedback('SENT TO INJECT ✓');
+    } catch (err) {
+      // Fallback: no-cors GET still delivers the word even if a custom endpoint omits CORS headers
+      try {
+        const fallbackUrl = cleanBase.includes('{word}')
+          ? cleanBase.replace(/\{word\}/g, encoded)
+          : /\/s\/?$/i.test(cleanBase)
+            ? `${cleanBase.replace(/\/+$/, '')}/${encoded}`
+            : /[?&](set|peek|value|text)=$/i.test(cleanBase)
+              ? `${cleanBase}${encoded}`
+              : `${cleanBase}${cleanBase.includes('?') ? '&' : '?'}set=${encoded}`;
+        await fetch(fallbackUrl, {
+          method: 'GET',
+          mode: 'no-cors',
+          cache: 'no-store',
+          keepalive: true
+        });
+        lastInjectRef.current = word;
+        showPushFeedback('SENT TO INJECT ✓');
+      } catch (err2) {
+        showPushFeedback('INJECT SEND FAILED');
+      }
+    }
+  };
+
   const handleSetCustomText = (e) => {
     if (e && e.preventDefault) e.preventDefault();
     if (e && e.stopPropagation) e.stopPropagation();
@@ -3649,8 +3750,15 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
     setCustomText(trimmed);
     setPeekedWord(trimmed);
     peekedWordRef.current = trimmed;
+    if (trimmed) {
+      lastInjectRef.current = trimmed;
+      manualPushHoldUntilRef.current = Date.now() + 4000;
+    }
     set(ref(db, `${roomID}/buttonText`), trimmed).catch(() => {});
     set(ref(db, `${roomID}/promptHoldUp`), Boolean(trimmed)).catch(() => {});
+    if (trimmed) {
+      pushWordToInject(trimmed);
+    }
     if (navigator.vibrate) navigator.vibrate(35);
     closePeekEditor();
   };
@@ -4573,7 +4681,9 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
                   ✍️ Manual Reveal Word
                 </h2>
                 <p className="text-[10px] font-mono text-zinc-400 mt-0.5">
-                  Overrides Live API Peek until next new poll
+                  {injectPushUrl.trim()
+                    ? `Updates reveal & sends to ${injectPushUrl.trim().replace(/^https?:\/\//i, '')}`
+                    : 'Overrides Live API Peek until next new poll'}
                 </p>
               </div>
               <button
@@ -4764,6 +4874,19 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
             >
               {isInjectSyncing ? 'SYNCING' : 'AUTO-SYNC'}
             </button>
+          </div>
+
+          <div className="flex flex-col w-full">
+            <label className="text-[10px] text-zinc-500 font-bold uppercase tracking-widest mb-1">
+              Inject Push URL (Manual Set Word → Relay / Hydra)
+            </label>
+            <input
+              type="text"
+              value={injectPushUrl}
+              onChange={(e) => setInjectPushUrl(e.target.value)}
+              className="w-full bg-black border border-zinc-800 text-zinc-300 rounded px-3 py-2 text-base sm:text-xs outline-none focus:border-cyan-500 transition-colors"
+              placeholder="https://i.alst.app/s"
+            />
           </div>
 
           {/* DUAL THEME SELECTOR + SFX TOGGLE */}
@@ -5053,8 +5176,18 @@ function ControlView({ roomID, onSwitchToHeartbeatView, onLogout }) {
                   : 'bg-zinc-700'
             }`} />
             <div className="flex flex-col min-w-0 flex-1">
-              <span className="text-[8px] font-bold uppercase tracking-[0.2em] text-zinc-500 truncate">
-                {holdUpPromptSent ? 'Live API Peek • Hold to Edit' : 'Live API Peek • Hold to Type'}
+              <span className={`text-[8px] font-bold uppercase tracking-[0.2em] truncate ${
+                injectPushStatus === 'INJECT SEND FAILED'
+                  ? 'text-red-400'
+                  : injectPushStatus
+                    ? 'text-cyan-400'
+                    : 'text-zinc-500'
+              }`}>
+                {injectPushStatus
+                  ? `Live API Peek • ${injectPushStatus}`
+                  : holdUpPromptSent
+                    ? 'Live API Peek • Hold to Edit'
+                    : 'Live API Peek • Hold to Type'}
               </span>
               <span className={`text-sm font-mono font-black tracking-widest uppercase truncate ${
                 holdUpPromptSent ? 'text-green-400' : peekedWord ? 'text-zinc-300' : 'text-zinc-600'
